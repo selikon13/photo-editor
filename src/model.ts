@@ -1,12 +1,12 @@
-// Модель документа и вся работа с пикселями. Документ неизменяемый: правка создаёт новый объект,
-// поэтому история — это просто список прошлых документов.
+// Document model and all pixel work. The document is immutable: every edit creates a new object,
+// so history is simply a list of past documents.
 export type Pt = { x: number; y: number }
 export type Rect = { x: number; y: number; w: number; h: number }
 export type ShapeKind = 'line' | 'arrow' | 'rect' | 'ellipse'
 
 type Base = {
   id: string; name: string
-  x: number; y: number // центр слоя в координатах холста
+  x: number; y: number // layer center in canvas coordinates
   w: number; h: number
   rot: number; opacity: number; visible: boolean; locked: boolean
 }
@@ -40,18 +40,18 @@ export function rotate(p: Pt, a: number): Pt {
   const c = Math.cos(a), s = Math.sin(a)
   return { x: p.x * c - p.y * s, y: p.x * s + p.y * c }
 }
-/** Точка холста -> координаты слоя относительно его центра */
+/** Canvas point -> layer coordinates relative to its center */
 export const toLocal = (l: Layer, p: Pt) => rotate({ x: p.x - l.x, y: p.y - l.y }, -l.rot)
 export function fromLocal(l: Layer, p: Pt): Pt {
   const r = rotate(p, l.rot)
   return { x: r.x + l.x, y: r.y + l.y }
 }
 
-// ---------- текст ----------
+// ---------- text ----------
 const LINE = 1.25
 const fontOf = (l: TextLayer) => `${l.bold ? 700 : 400} ${l.fontSize}px ${l.font}`
 let measureCtx: CanvasRenderingContext2D | null = null
-/** Пересчитывает размер текстового слоя, удерживая левый верхний угол на месте */
+/** Recalculates the size of a text layer, keeping its top left corner in place */
 export function fitText(l: TextLayer): TextLayer {
   measureCtx ??= ctxOf(makeCanvas(1, 1))
   measureCtx.font = fontOf(l)
@@ -62,7 +62,7 @@ export function fitText(l: TextLayer): TextLayer {
   return { ...l, w, h, x: l.x + d.x, y: l.y + d.y }
 }
 
-// ---------- отрисовка ----------
+// ---------- rendering ----------
 function paintContent(ctx: CanvasRenderingContext2D, l: Layer) {
   const { w, h } = l
   if (isBitmap(l)) { ctx.drawImage(l.src, -w / 2, -h / 2, w, h); return }
@@ -94,7 +94,7 @@ export function drawLayer(ctx: CanvasRenderingContext2D, l: Layer) {
   const place = (c: CanvasRenderingContext2D) => { c.translate(l.x, l.y); c.rotate(l.rot); paintContent(c, l) }
   ctx.save()
   if (l.opacity < 1 && l.type === 'shape' && l.fill) {
-    // Заливка и обводка перекрываются: чтобы прозрачность была ровной, рисуем фигуру отдельно
+    // Fill and stroke overlap: draw the shape separately to keep the opacity even
     const { width, height } = ctx.canvas
     scratch ??= makeCanvas(1, 1)
     scratch.width = width; scratch.height = height
@@ -122,7 +122,7 @@ export function flatten(doc: Doc, layers = doc.layers, background?: string) {
 }
 
 let probe: CanvasRenderingContext2D | null = null
-/** Цвет одного пикселя: рисуем слои в холст 1×1 */
+/** Color of a single pixel: draws the layers into a 1×1 canvas */
 export function samplePixel(layers: Layer[], p: Pt) {
   probe ??= makeCanvas(1, 1).getContext('2d', { willReadFrequently: true })!
   probe.resetTransform(); probe.clearRect(0, 0, 1, 1)
@@ -144,21 +144,21 @@ export function hitLayer(doc: Doc, p: Pt, pad: number): Layer | null {
   for (let i = doc.layers.length - 1; i >= 0; i--) {
     const l = doc.layers[i]
     if (!l.visible || l.locked || !inBox(l, p, isBitmap(l) ? 0 : pad)) continue
-    // У растровых слоёв прозрачные места не считаются попаданием
+    // Transparent spots of bitmap layers do not count as a hit
     if (isBitmap(l) && samplePixel([{ ...l, opacity: 1 }], p)[3] < 8) continue
     return l
   }
   return null
 }
 
-// ---------- рисование ----------
+// ---------- drawing ----------
 export function newPaintLayer(doc: Doc, name: string): BitmapLayer {
   return {
     id: uid(), type: 'paint', name, src: makeCanvas(doc.w, doc.h), x: doc.w / 2, y: doc.h / 2,
     w: doc.w, h: doc.h, rot: 0, opacity: 1, visible: true, locked: false,
   }
 }
-/** Копия слоя рисования, чьи пиксели совпадают с пикселями холста */
+/** Copy of a paint layer whose pixels line up with the canvas pixels */
 export function alignedCopy(doc: Doc, l: BitmapLayer): BitmapLayer {
   const same = l.rot === 0 && l.w === doc.w && l.h === doc.h && l.x === doc.w / 2 && l.y === doc.h / 2
     && l.src.width === doc.w && l.src.height === doc.h
@@ -166,7 +166,7 @@ export function alignedCopy(doc: Doc, l: BitmapLayer): BitmapLayer {
   return { ...l, src, x: doc.w / 2, y: doc.h / 2, w: doc.w, h: doc.h, rot: 0 }
 }
 
-/** Пиксели, похожие на указанный: связная область или все похожие на картинке. 1 — подходит. */
+/** Pixels similar to the given one: a connected area or all similar ones in the image. 1 means a match. */
 function similarMask(img: ImageData, p: Pt, tolerancePct: number, contiguous = true): Uint8Array {
   const { width: w, height: h, data } = img
   const tol = tolerancePct * 2.55
@@ -205,7 +205,7 @@ function similarMask(img: ImageData, p: Pt, tolerancePct: number, contiguous = t
   }
   return seen
 }
-/** Заливка связной области. Возвращает холст с закрашенными пикселями. */
+/** Fills a connected area. Returns a canvas with the painted pixels. */
 export function floodFill(img: ImageData, p: Pt, hex: string, tolerancePct: number): HTMLCanvasElement {
   const { width: w, height: h } = img
   const seen = similarMask(img, p, tolerancePct)
@@ -220,7 +220,7 @@ export function floodFill(img: ImageData, p: Pt, hex: string, tolerancePct: numb
   return c
 }
 
-/** Делает прозрачными пиксели слоя, похожие на пиксель под точкой холста, и слегка смягчает край */
+/** Makes layer pixels similar to the one under the canvas point transparent and slightly softens the edge */
 export function eraseSimilar(l: BitmapLayer, p: Pt, tolerancePct: number, contiguous: boolean): BitmapLayer {
   const { width: w, height: h } = l.src, q = toLocal(l, p)
   const clamp = (v: number, n: number) => Math.min(n - 1, Math.max(0, Math.floor(v)))
@@ -237,7 +237,7 @@ export function eraseSimilar(l: BitmapLayer, p: Pt, tolerancePct: number, contig
   return { ...l, src }
 }
 
-// ---------- выделение ----------
+// ---------- selection ----------
 export type Fragment = Rect & { src: HTMLCanvasElement }
 export function boundsOf(pts: Pt[]): Rect {
   let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity
@@ -254,7 +254,7 @@ export function overlaps(l: Layer, region: Pt[]) {
   const b = boundsOf([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => fromLocal(l, { x: (x * l.w) / 2, y: (y * l.h) / 2 })))
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
-/** Копия выделенного участка; k — во сколько раз фрагмент подробнее холста */
+/** Copy of the selected area; k is how many times more detailed the fragment is than the canvas */
 export function copyRegion(layers: Layer[], region: Pt[], k = 1): Fragment {
   const b = boundsOf(region), x = Math.floor(b.x), y = Math.floor(b.y)
   const w = Math.max(1, Math.ceil(b.x + b.w) - x), h = Math.max(1, Math.ceil(b.y + b.h) - y)
@@ -265,7 +265,7 @@ export function copyRegion(layers: Layer[], region: Pt[], k = 1): Fragment {
   return { src, x, y, w, h }
 }
 
-/** Размытие тремя проходами среднего по соседям, края отражаются. Работает в premultiplied alpha. */
+/** Blur made of three box passes with mirrored edges. Works in premultiplied alpha. */
 function boxBlur(px: Float32Array<ArrayBuffer>, w: number, h: number, r: number) {
   let a = px, b = new Float32Array(px.length)
   const pass = (n: number, lines: number, step: number, stride: number) => {
@@ -287,16 +287,16 @@ function boxBlur(px: Float32Array<ArrayBuffer>, w: number, h: number, r: number)
   return a
 }
 export type Effect = 'blur' | 'pixel'
-/** Скрытый участок отдельной картинкой, которая ложится поверх исходника */
+/** The hidden area as a separate image that goes on top of the original */
 export function hideRegion(layers: Layer[], region: Pt[], effect: Effect, strength: number): Fragment {
   const b = boundsOf(region)
   const box = [{ x: b.x, y: b.y }, { x: b.x + b.w, y: b.y }, { x: b.x + b.w, y: b.y + b.h }, { x: b.x, y: b.y + b.h }]
   const f = copyRegion(layers, box), { w, h } = f
   const cell = Math.max(4, Math.round(Math.min(w, h) * (0.03 + strength * 0.002)))
   const img = ctxOf(f.src).getImageData(0, 0, w, h), d = img.data
-  // Усредняем по клеткам: для пикселизации это и есть результат, для размытия — уменьшенная копия
+  // Average by cells: for pixelation this is the result, for blur it is a reduced copy
   const step = effect === 'pixel' ? cell : Math.max(1, Math.floor(cell / 6))
-  // Целое число клеток по ширине и высоте, чтобы у края не оставалось узких полосок
+  // A whole number of cells in width and height, so no thin strips are left at the edge
   const sw = Math.max(1, Math.round(w / step)), sh = Math.max(1, Math.round(h / step))
   let small = new Float32Array(sw * sh * 4)
   const count = new Uint32Array(sw * sh)
@@ -322,7 +322,7 @@ export function hideRegion(layers: Layer[], region: Pt[], effect: Effect, streng
     }
     const i = (y * w + x) * 4, al = v[3]
     if (al > 0) { d[i] = v[0] / al; d[i + 1] = v[1] / al; d[i + 2] = v[2] / al }
-    // Не прозрачнее исходника, иначе сквозь размытие проступит то, что скрывали
+    // Never more transparent than the original, or the hidden content would show through the blur
     d[i + 3] = Math.max(d[i + 3], al * 255)
   }
   ctxOf(f.src).putImageData(img, 0, 0)
@@ -341,8 +341,8 @@ export function eraseRegion(l: BitmapLayer, region: Pt[]): BitmapLayer {
   return { ...l, src }
 }
 
-// ---------- размер ----------
-/** Пропорционально меняет размер картинки вместе со всеми слоями */
+// ---------- resize ----------
+/** Resizes the image proportionally together with all layers */
 export function resizeDoc(doc: Doc, w: number): Doc {
   const k = w / doc.w, h = Math.max(1, Math.round(doc.h * k)), ky = h / doc.h
   return {
@@ -355,11 +355,11 @@ export function resizeDoc(doc: Doc, w: number): Doc {
   }
 }
 
-// ---------- обрезка ----------
+// ---------- crop ----------
 export function cropDoc(doc: Doc, r: Rect): Doc {
   return { w: r.w, h: r.h, layers: doc.layers.map(l => ({ ...l, x: l.x - r.x, y: l.y - r.y })) }
 }
-/** Обрезает один растровый слой, сохраняя его исходное разрешение */
+/** Crops a single bitmap layer, keeping its original resolution */
 export function cropLayer(l: BitmapLayer, r: Rect): BitmapLayer {
   const k = l.src.width / l.w
   const c = makeCanvas(r.w * k, r.h * k), ctx = ctxOf(c)
@@ -368,7 +368,7 @@ export function cropLayer(l: BitmapLayer, r: Rect): BitmapLayer {
   return { ...l, src: c, x: r.x + r.w / 2, y: r.y + r.h / 2, w: r.w, h: r.h, rot: 0 }
 }
 
-// ---------- файлы ----------
+// ---------- files ----------
 export async function loadImage(file: Blob): Promise<HTMLCanvasElement> {
   const url = URL.createObjectURL(file)
   try {

@@ -6,15 +6,15 @@ import {
 
 export type Tool = 'select' | 'brush' | 'eraser' | 'fill' | 'pick' | 'text' | 'line' | 'arrow' | 'rect' | 'ellipse' | 'crop' | 'region' | 'magic'
 export type RegionShape = 'rect' | 'ellipse' | 'lasso'
-/** Открытое фото: у каждого свои слои, выбор и история */
+/** An open photo: each has its own layers, selection and history */
 export type Photo = { id: string; name: string; doc: Doc; saved: Doc | null; sel: string | null; past: Doc[]; future: Doc[] }
 const HISTORY_BYTES = 700e6, HISTORY_STEPS = 100
 
 class Editor {
   photos: Photo[] = []
-  photo: Photo | null = null // то, что сейчас на холсте
-  ready = false // прошлая работа уже загружена
-  autosave = false // работа запоминается в браузере
+  photo: Photo | null = null // what is on the canvas now
+  ready = false // the previous work has been loaded
+  autosave = false // work is remembered in the browser
   tool: Tool = 'select'
   color = '#e5383b'
   brushSize = 24
@@ -24,20 +24,20 @@ class Editor {
   shapeFill = false
   crop: Rect | null = null
   layerOnly = false
-  region: Pt[] | null = null // выделенная область в координатах холста
+  region: Pt[] | null = null // selected area in canvas coordinates
   regionShape: RegionShape = 'rect'
   hideStrength = 40
   magicTolerance = 15
   magicContiguous = true
   clip: (Fragment & { cut: boolean; from: string }) | null = null
-  /** Копия лежит и в системном буфере: тогда при вставке сверяемся с ним */
+  /** The copy is also in the system clipboard, so check against it when pasting */
   clipShared = false
   toast = ''
   fitRequest = 0
   focusText = 0
   version = 0
 
-  private base: Doc | null = null // состояние до начала текущего жеста
+  private base: Doc | null = null // state before the current gesture started
   private lastKey = ''
   private lastTime = 0
   private toastTimer = 0
@@ -62,7 +62,7 @@ class Editor {
   get busy() { return !!this.base }
   get selected(): Layer | null { return this.doc?.layers.find(l => l.id === this.sel) ?? null }
 
-  // ----- открытые фото -----
+  // ----- open photos -----
   private reset() {
     this.region = null; this.crop = null; this.layerOnly = false; this.lastKey = ''; this.fitRequest++
     if (this.tool === 'crop') this.tool = 'select'
@@ -90,12 +90,12 @@ class Editor {
   }
   markSaved(p: Photo, doc: Doc) { p.saved = doc; this.bump() }
 
-  // ----- история -----
+  // ----- history -----
   private push(d: Doc) {
     this.photo!.past.push(d); this.photo!.future = []
     this.photos.forEach(p => this.trim(p.past))
   }
-  /** Ограничивает память: считаем уникальные холсты, начиная с самых новых шагов. Запас общий на все фото. */
+  /** Limits memory: counts unique canvases starting from the newest steps. The budget is shared by all photos. */
   private trim(past: Doc[]) {
     const seen = new Set<HTMLCanvasElement>()
     let bytes = 0
@@ -105,7 +105,7 @@ class Editor {
       if (steps > HISTORY_STEPS || (bytes > HISTORY_BYTES / this.photos.length && steps > 3)) { past.splice(0, i + 1); break }
     }
   }
-  /** Правка одним шагом. Подряд идущие правки с одним key (ползунок, набор текста) сливаются. */
+  /** One edit, one step. Consecutive edits with the same key (slider, typing) are merged. */
   apply(doc: Doc, key = '') {
     if (!this.doc || this.base) return
     const now = Date.now()
@@ -131,7 +131,7 @@ class Editor {
     this.bump()
   }
 
-  // ----- слои -----
+  // ----- layers -----
   replace(id: string, f: (l: Layer) => Layer): Doc {
     const d = this.doc!
     return { ...d, layers: d.layers.map(l => (l.id === id ? f(l) : l)) }
@@ -183,9 +183,9 @@ class Editor {
     this.apply({ ...d, layers: [m] })
   }
 
-  // ----- рисование -----
+  // ----- drawing -----
   private count(type: string) { return this.doc!.layers.filter(l => l.type === type).length + 1 }
-  /** Готовит слой рисования к правке: активный, если подходит, иначе новый сверху. */
+  /** Prepares a paint layer for editing: the active one if suitable, otherwise a new one on top. */
   paintTarget(): BitmapLayer {
     const d = this.doc!, s = this.selected
     if (s?.type === 'paint' && s.visible && !s.locked) {
@@ -214,7 +214,7 @@ class Editor {
     ctxOf(this.paintTarget().src).drawImage(area, 0, 0)
     this.commit()
   }
-  /** Волшебный ластик: убирает похожий цвет с верхнего фото или рисунка под курсором */
+  /** Magic eraser: removes a similar color from the topmost photo or drawing under the cursor */
   magicErase(p: Pt) {
     const d = this.doc!
     if (p.x < 0 || p.y < 0 || p.x >= d.w || p.y >= d.h) return
@@ -224,8 +224,8 @@ class Editor {
     this.apply(this.replace(l.id, () => eraseSimilar(l, p, this.magicTolerance, this.magicContiguous)))
   }
 
-  // ----- выделение -----
-  /** Слои, с которыми работает выделение: один выбранный или все видимые */
+  // ----- selection -----
+  /** Layers the selection works on: the one selected or all visible */
   private regionLayers() {
     const s = this.selected
     const from = this.layerOnly && s && isBitmap(s) ? [s] : this.doc!.layers
@@ -233,7 +233,7 @@ class Editor {
   }
   copy(cut = false): boolean {
     if (!this.doc || !this.region || this.base) return false
-    // Текст и фигуры нельзя вырезать по кусочкам, поэтому при вырезании они остаются на месте
+    // Text and shapes cannot be cut into pieces, so they stay in place when cutting
     const layers = this.regionLayers().filter(l => !cut || isBitmap(l))
     if (!layers.length) { this.say('В выделении ничего нет'); return false }
     const one = layers.length === 1 && isBitmap(layers[0]) ? layers[0] : null
@@ -244,7 +244,7 @@ class Editor {
       png.catch(() => {})
       navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
         .then(() => { if (this.clip === clip) this.clipShared = true }, () => {})
-    } catch { /* системный буфер недоступен, внутри редактора вставка всё равно работает */ }
+    } catch { /* the system clipboard is unavailable; pasting inside the editor still works */ }
     if (cut) this.eraseSelection()
     this.say(`${cut ? 'Вырезано' : 'Скопировано'}. Вставить: ⌘V, можно и в другое фото`)
     return true
@@ -255,7 +255,7 @@ class Editor {
     if (!ids.size) return this.say('В выделении нечего удалять')
     this.apply({ ...this.doc, layers: this.doc.layers.map(l => (ids.has(l.id) && isBitmap(l) ? eraseRegion(l, region) : l)) })
   }
-  /** Размывает или пикселизирует выделенное. Эффект ложится закреплённым слоем поверх, исходник цел. */
+  /** Blurs or pixelates the selection. The effect is a locked layer on top; the original stays intact. */
   hide(effect: Effect) {
     const d = this.doc
     if (!d || !this.region || this.base) return
@@ -284,7 +284,7 @@ class Editor {
     let x = c.x + c.w / 2 + off, y = c.y + c.h / 2 + off
     let k = 1
     if (c.from !== this.photo!.id) {
-      // В другое фото кладём по центру и уменьшаем, если кусок не помещается
+      // In another photo, place it in the center and shrink it if it does not fit
       x = d.w / 2; y = d.h / 2; k = Math.min(1, (d.w * 0.8) / c.w, (d.h * 0.8) / c.h)
     } else if (x > d.w || y > d.h) { x = d.w / 2; y = d.h / 2 }
     this.tool = 'select'; this.region = null; this.crop = null
@@ -303,7 +303,7 @@ class Editor {
     }))
   }
 
-  // ----- обрезка -----
+  // ----- crop -----
   applyCrop() {
     const d = this.doc, c = this.crop
     if (!d || !c) return
@@ -316,8 +316,8 @@ class Editor {
     else { this.fitRequest++; this.apply(cropDoc(d, r)) }
   }
 
-  // ----- файлы -----
-  /** Открывает каждый файл отдельным фото или кладёт их слоями поверх текущего */
+  // ----- files -----
+  /** Opens each file as a separate photo or adds them as layers on top of the current one */
   async openFiles(files: Iterable<File>, separate: boolean) {
     separate ||= !this.photo
     let first = true
@@ -329,14 +329,14 @@ class Editor {
           : `Не удалось открыть «${f.name}»: это не картинка или файл повреждён`)
         continue
       }
-      while (this.base) await new Promise(r => setTimeout(r, 50)) // не мешаем начатому штриху
+      while (this.base) await new Promise(r => setTimeout(r, 50)) // do not interrupt a stroke in progress
       const name = f.name.replace(/\.[^.]+$/, '') || 'Фото'
       const common = { id: uid(), type: 'image' as const, name, src, rot: 0, opacity: 1, visible: true }
       if (separate || !this.doc) {
         const doc: Doc = { w: src.width, h: src.height, layers: [{ ...common, x: src.width / 2, y: src.height / 2, w: src.width, h: src.height, locked: true }] }
         const photo: Photo = { id: uid(), name, doc, saved: doc, sel: null, past: [], future: [] }
         this.photos = [...this.photos, photo]
-        // Из нескольких выбранных файлов показываем первый
+        // When several files are chosen, show the first one
         if (!first) { this.bump(); continue }
         first = false
         this.photo = photo; this.reset(); this.tool = 'select'
@@ -357,7 +357,7 @@ class Editor {
 export const isDirty = (p: Photo) => p.doc !== p.saved
 export const ed = new Editor()
 if (import.meta.env.DEV) {
-  // Код поменялся на ходу: забираем открытые фото у прошлой версии, чтобы работа не пропала
+  // The code changed on the fly: take the open photos from the previous version so no work is lost
   const old = (window as any).__ed
   if (old?.photos) { ed.photos = old.photos; ed.photo = old.photo }
   else if (old?.doc) {

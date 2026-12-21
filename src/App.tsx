@@ -316,7 +316,7 @@ export function App() {
       const typing = (e.target as HTMLElement).matches?.('textarea,select,input:not([type=range]):not([type=checkbox])')
       if (!ed.doc || document.querySelector('dialog[open]')) return
       const mod = e.metaKey || e.ctrlKey
-      // Клавиши определяем по положению (code), чтобы работала и русская раскладка
+      // Detect keys by position (code) so shortcuts work in the Russian layout too
       if (mod && e.code === 'KeyS') { e.preventDefault(); setSaving(true); return }
       if (typing) { if (e.key === 'Escape') (e.target as HTMLElement).blur(); return }
       if (mod) {
@@ -363,7 +363,7 @@ export function App() {
       e.preventDefault()
       const c = ed.clip
       if (c && ed.doc) {
-        // В системном буфере может лежать более свежая картинка из другой программы: узнаём свою по размеру
+        // The system clipboard may hold a newer image from another app: recognize our own by its size
         const bmp = files.length && ed.clipShared ? await createImageBitmap(files[0]).catch(() => null) : null
         const own = !bmp || (bmp.width === c.src.width && bmp.height === c.src.height)
         bmp?.close()

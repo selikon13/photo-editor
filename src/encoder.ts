@@ -1,4 +1,4 @@
-// Фоновый поток: сжимает картинку в PNG, не задерживая редактор
+// Background thread: compresses an image to PNG without blocking the editor
 self.onmessage = async (e: MessageEvent<{ id: number; bitmap: ImageBitmap }>) => {
   const { id, bitmap } = e.data
   try {

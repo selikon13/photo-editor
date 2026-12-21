@@ -1,21 +1,87 @@
-# Фоторедактор
+# Photo Editor
 
-Работает в браузере, фото никуда не отправляются.
+A layer-based photo editor that runs entirely in the browser. Your photos are never uploaded anywhere.
 
-    npm install
-    npm run dev      # откройте адрес, который появится в терминале
-    npm run build    # готовая версия в папке dist
+![The editor with three open photos and a balloon pasted onto a mountain landscape](docs/editor.png)
 
-- `src/model.ts` — слои, отрисовка, заливка, обрезка, сохранение
-- `src/editor.ts` — состояние редактора и история отмены
-- `src/session.ts` — автосохранение открытых фото в браузере
-- `src/Stage.tsx` — холст: мышь, масштаб, рамки
-- `src/App.tsx` — панели, кнопки, горячие клавиши
+> The interface is currently in Russian.
 
-## Планы
+## Features
 
-- Несколько сессий: параллельно открыть другую, не закрывая первую
-- Улучшение фото: яркость, контраст, резкость
-- Фото с айфона (HEIC) в браузерах, которые их не открывают
-- Сетка для выравнивания
-- Отдельная программа (Electron или Tauri)
+- **Several photos at once.** Each photo opens in its own tab with its own name, layers and undo history.
+- **Layers.** Put photos on top of each other, then move, resize, rotate, lock or merge them and change their opacity.
+- **Drawing.** Brush, eraser, fill with adjustable tolerance, and an eyedropper that switches straight to the brush.
+- **Shapes and text.** Lines, arrows, rectangles, ellipses and text. All of them stay editable.
+- **Selection.** Select with a rectangle, an ellipse or a freehand lasso, then copy, cut or delete the area, or paste it into another photo.
+- **Magic eraser.** Click a background to make it transparent.
+- **Blur and pixelate.** Hide faces, license plates or documents.
+- **Crop and resize.** Crop the whole picture or a single layer.
+- **Autosave.** Open photos and their layers come back after a page reload.
+- **Export.** Save any open photo as PNG, JPG or WebP.
+
+## Screenshots
+
+**Cut out an object with the lasso and paste it into another photo**
+
+![Selecting a balloon with the lasso tool](docs/select.png)
+
+**Choose which photo to save, and in which format**
+
+![The save dialog with a list of open photos and formats](docs/save.png)
+
+## Getting started
+
+You need [Node.js](https://nodejs.org/) with npm.
+
+```sh
+git clone https://github.com/selikon13/photo-editor.git
+cd photo-editor
+npm install
+npm run dev
+```
+
+Then open the address shown in the terminal. To make a production build in `dist`, run `npm run build`.
+
+## Keyboard shortcuts
+
+On Windows and Linux, use Ctrl instead of ⌘.
+
+| Keys | Action |
+| --- | --- |
+| `V` `M` `B` `E` | Move, select area, brush, eraser |
+| `W` `G` `I` | Magic eraser, fill, eyedropper |
+| `L` `A` `R` `O` `T` `C` | Line, arrow, rectangle, ellipse, text, crop |
+| `1`–`9` | Switch between open photos |
+| `[` `]` | Change the brush size |
+| `⌘Z` / `⇧⌘Z` | Undo / redo |
+| `⌘C` `⌘X` `⌘V` | Copy, cut, paste the selection |
+| `⌘S` | Save |
+| `⌘0` | Fit the photo to the window |
+
+## Good to know
+
+- Autosave keeps your work in this browser only, and clearing site data deletes it. Save finished photos to a file.
+- Undo history is not restored after a reload.
+- Only the first browser tab with the editor open is autosaved.
+- HEIC photos open only in browsers that support the format.
+
+## Built with
+
+React, TypeScript, Vite and the Canvas API.
+
+| File | Purpose |
+| --- | --- |
+| `src/model.ts` | Layers, rendering and all pixel operations |
+| `src/editor.ts` | Editor state, open photos and undo history |
+| `src/session.ts` | Autosave to IndexedDB |
+| `src/encoder.ts` | Background PNG compression |
+| `src/Stage.tsx` | Canvas: mouse gestures, zoom, handles |
+| `src/App.tsx` | Panels, dialogs and shortcuts |
+
+## Roadmap
+
+- Several sessions side by side
+- Photo enhancement: brightness, contrast, sharpness
+- HEIC support in every browser
+- Alignment grid
+- Desktop app (Electron or Tauri)

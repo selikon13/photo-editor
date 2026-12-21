@@ -179,7 +179,7 @@ export function Stage() {
     c.style.cursor = cur
   }
 
-  // ---------- жесты ----------
+  // ---------- gestures ----------
   const panGesture = (e: PointerEvent): Gesture => {
     const v = view.current, x0 = e.clientX, y0 = e.clientY
     ref.current!.style.cursor = 'grabbing'
@@ -198,7 +198,7 @@ export function Stage() {
     ed.bump()
     return {
       move(q) {
-        // Сглаживание: кривая через середины отрезков
+        // Smoothing: a curve through the segment midpoints
         const m = { x: (last.x + q.x) / 2, y: (last.y + q.y) / 2 }
         ctx.beginPath(); ctx.moveTo(mid.x, mid.y); ctx.quadraticCurveTo(last.x, last.y, m.x, m.y); ctx.stroke()
         last = q; mid = m; redraw()
@@ -209,7 +209,7 @@ export function Stage() {
   const lineBetween = (l: ShapeLayer, a: Pt, b: Pt): ShapeLayer => ({
     ...l, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, w: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)), rot: Math.atan2(b.y - a.y, b.x - a.x),
   })
-  /** Shift: угол кратен 45° */
+  /** Shift: the angle snaps to 45° */
   const snap = (a: Pt, b: Pt, on: boolean): Pt => {
     if (!on) return b
     const step = Math.PI / 4, t = Math.round(Math.atan2(b.y - a.y, b.x - a.x) / step) * step, d = Math.hypot(b.x - a.x, b.y - a.y)

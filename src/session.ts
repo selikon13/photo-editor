@@ -1,9 +1,9 @@
-// Автосохранение: открытые фото со слоями лежат в IndexedDB браузера и возвращаются после перезагрузки.
-// История отмены не сохраняется.
+// Autosave: open photos with their layers are kept in the browser's IndexedDB and come back after a reload.
+// Undo history is not saved.
 import { ed, isDirty, Photo } from './editor'
 import { isBitmap, Layer, loadImage, uid } from './model'
 
-type StoredLayer = Omit<Layer, 'src'> & { src?: string } // вместо холста — ключ картинки
+type StoredLayer = Omit<Layer, 'src'> & { src?: string } // an image key instead of the canvas
 type StoredPhoto = { id: string; name: string; sel: string | null; dirty: boolean; w: number; h: number; layers: StoredLayer[] }
 type Stored = { photos: StoredPhoto[]; current: string | null; color: string }
 
@@ -15,22 +15,22 @@ async function connect() {
   db = await done(r)
 }
 
-/** Сессию пишет только одна вкладка, иначе две затирали бы работу друг друга. Блокировка живёт, пока открыта страница. */
+/** Only one tab writes the session, otherwise two would overwrite each other's work. The lock lives as long as the page is open. */
 function lock(): Promise<boolean> {
   const w = window as { __sessionLock?: Promise<boolean> }
   return (w.__sessionLock ??= new Promise(ok => {
-    // Ждём немного: при перезагрузке прошлая страница отпускает блокировку не мгновенно
+    // Wait a little: on reload the previous page does not release the lock instantly
     navigator.locks.request('photo-editor', { signal: AbortSignal.timeout(1500) }, () => { ok(true); return new Promise(() => {}) })
       .catch(() => ok(false))
   }))
 }
 
-// ---------- запись ----------
-// Готовые холсты не меняются (каждая правка создаёт новый), поэтому каждый записываем один раз
+// ---------- writing ----------
+// Finished canvases never change (each edit creates a new one), so each is written only once
 const keys = new WeakMap<HTMLCanvasElement, string>()
 const slowEncode = (c: HTMLCanvasElement) => new Promise<Blob>((ok, no) => c.toBlob(b => (b ? ok(b) : no(new Error('toBlob')))))
 let worker: Worker | null = null, jobs = 0
-/** Обычный toBlob браузер откладывает на секунды, поэтому сжимаем в фоновом потоке, а toBlob оставляем на случай отказа */
+/** The browser delays regular toBlob for seconds, so compress in a background thread and keep toBlob as a fallback */
 async function encode(c: HTMLCanvasElement): Promise<Blob> {
   try {
     const w = (worker ??= new Worker(new URL('./encoder.ts', import.meta.url), { type: 'module' }))
@@ -49,10 +49,14 @@ async function encode(c: HTMLCanvasElement): Promise<Blob> {
 const snapshot = () => [ed.photo, ed.color, ...ed.photos.flatMap(p => [p, p.doc, p.saved, p.name, p.sel])]
 const same = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((v, i) => v === b[i])
 let written: unknown[] = [], seen: unknown[] = []
+// After a hot code update the previous copy of this module must stop writing, or it would delete the new one's images
+const me = {}, page = window as { __sessionWriter?: object }
+page.__sessionWriter = me
+const replaced = () => page.__sessionWriter !== me
 let timer = 0, writing = false, failed = false
 
 async function write() {
-  if (writing) return // после записи проверим снова
+  if (writing || replaced()) return // checked again after the current write
   if (ed.busy) return schedule()
   const now = snapshot()
   if (same(now, written)) return
@@ -74,6 +78,7 @@ async function write() {
     }
     const blobs: [string, Blob][] = []
     for (const [key, c] of fresh) blobs.push([key, await encode(c)])
+    if (replaced()) { writing = false; return }
     const t = db.transaction(['images', 'sessions'], 'readwrite'), images = t.objectStore('images')
     const finished = new Promise<void>((ok, no) => { t.oncomplete = () => ok(); t.onabort = t.onerror = () => no(t.error) })
     for (const [key, b] of blobs) images.put(b, key)
@@ -101,10 +106,10 @@ function watch() {
   document.addEventListener('visibilitychange', () => { if (document.hidden) write() })
   navigator.storage?.persist?.().catch(() => {})
 }
-/** Можно ли закрыть страницу и ничего не потерять */
+/** Whether the page can be closed without losing anything */
 export const isSafeToLeave = () => (ed.autosave ? same(snapshot(), written) : !ed.dirty)
 
-// ---------- чтение ----------
+// ---------- reading ----------
 async function restore() {
   const data: Stored | undefined = await done(db.transaction('sessions').objectStore('sessions').get('main'))
   if (!data) return
