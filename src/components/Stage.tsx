@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react'
-import { ed, setTool, useEditor } from './editor'
+import { ed, setTool, useEditor } from '../lib/editor'
 import {
   boundsOf, ctxOf, drawLayers, fitText, fromLocal, hitLayer, inBox, isBitmap, isLine, Layer, Pt, Rect, rotate, sampleHex,
   ShapeKind, ShapeLayer, TextLayer, toLocal, uid,
-} from './model'
+} from '../lib/model'
 
 type View = { z: number; x: number; y: number }
 type Handle = { hx: number; hy: number; rot?: boolean }

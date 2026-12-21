@@ -2,7 +2,7 @@
 
 A layer-based photo editor that runs entirely in the browser. Your photos are never uploaded anywhere.
 
-![The editor with three open photos and a balloon pasted onto a mountain landscape](docs/editor.png)
+![The editor with three open photos and a balloon pasted onto a mountain landscape](screenshots/editor.png)
 
 > The interface is currently in Russian.
 
@@ -23,11 +23,11 @@ A layer-based photo editor that runs entirely in the browser. Your photos are ne
 
 **Cut out an object with the lasso and paste it into another photo**
 
-![Selecting a balloon with the lasso tool](docs/select.png)
+![Selecting a balloon with the lasso tool](screenshots/select.png)
 
 **Choose which photo to save, and in which format**
 
-![The save dialog with a list of open photos and formats](docs/save.png)
+![The save dialog with a list of open photos and formats](screenshots/save.png)
 
 ## Getting started
 
@@ -69,14 +69,30 @@ On Windows and Linux, use Ctrl instead of ⌘.
 
 React, TypeScript, Vite and the Canvas API.
 
-| File | Purpose |
-| --- | --- |
-| `src/model.ts` | Layers, rendering and all pixel operations |
-| `src/editor.ts` | Editor state, open photos and undo history |
-| `src/session.ts` | Autosave to IndexedDB |
-| `src/encoder.ts` | Background PNG compression |
-| `src/Stage.tsx` | Canvas: mouse gestures, zoom, handles |
-| `src/App.tsx` | Panels, dialogs and shortcuts |
+## Project structure
+
+```
+photo-editor/
+├── public/               # favicon
+├── screenshots/          # images for this README
+├── src/
+│   ├── components/       # React components: canvas, panels, tabs, dialogs
+│   ├── lib/              # editor logic, without React
+│   │   ├── model.ts      # layers, rendering and all pixel operations
+│   │   ├── editor.ts     # editor state, open photos and undo history
+│   │   ├── session.ts    # autosave to IndexedDB
+│   │   ├── encoder.ts    # background PNG compression (web worker)
+│   │   ├── tools.ts      # tool list, shortcuts and hints
+│   │   └── files.ts      # opening files
+│   ├── styles/
+│   │   └── global.css
+│   ├── App.tsx           # layout and keyboard shortcuts
+│   └── main.tsx
+├── index.html
+├── package.json
+├── tsconfig.json
+└── vite.config.ts
+```
 
 ## Roadmap
 

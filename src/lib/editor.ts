@@ -359,12 +359,7 @@ export const ed = new Editor()
 if (import.meta.env.DEV) {
   // The code changed on the fly: take the open photos from the previous version so no work is lost
   const old = (window as any).__ed
-  if (old?.photos) { ed.photos = old.photos; ed.photo = old.photo }
-  else if (old?.doc) {
-    ed.photo = { id: uid(), name: old.fileName, doc: old.doc, saved: old.saved, sel: old.sel, past: old.past, future: old.future }
-    ed.photos = [ed.photo]
-  }
-  if (old) ed.color = old.color
+  if (old?.photos) { ed.photos = old.photos; ed.photo = old.photo; ed.color = old.color }
 }
 export function useEditor() { useSyncExternalStore(ed.subscribe, () => ed.version); return ed }
 export function setTool(t: Tool) {
