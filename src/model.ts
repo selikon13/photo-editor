@@ -1,0 +1,391 @@
+// Модель документа и вся работа с пикселями. Документ неизменяемый: правка создаёт новый объект,
+// поэтому история — это просто список прошлых документов.
+export type Pt = { x: number; y: number }
+export type Rect = { x: number; y: number; w: number; h: number }
+export type ShapeKind = 'line' | 'arrow' | 'rect' | 'ellipse'
+
+type Base = {
+  id: string; name: string
+  x: number; y: number // центр слоя в координатах холста
+  w: number; h: number
+  rot: number; opacity: number; visible: boolean; locked: boolean
+}
+export type BitmapLayer = Base & { type: 'image' | 'paint'; src: HTMLCanvasElement }
+export type ShapeLayer = Base & { type: 'shape'; kind: ShapeKind; stroke: string; strokeWidth: number; fill: string | null }
+export type TextLayer = Base & { type: 'text'; text: string; color: string; fontSize: number; font: string; bold: boolean }
+export type Layer = BitmapLayer | ShapeLayer | TextLayer
+export type Doc = { w: number; h: number; layers: Layer[] }
+
+export const uid = () => Math.random().toString(36).slice(2, 10)
+export const isBitmap = (l: Layer): l is BitmapLayer => l.type === 'image' || l.type === 'paint'
+export const isLine = (l: Layer): boolean => l.type === 'shape' && (l.kind === 'line' || l.kind === 'arrow')
+
+export function makeCanvas(w: number, h: number) {
+  const c = document.createElement('canvas')
+  c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h))
+  return c
+}
+export function ctxOf(c: HTMLCanvasElement) {
+  const ctx = c.getContext('2d')
+  if (!ctx) throw new Error('Не удалось создать холст: возможно, фото слишком большое')
+  return ctx
+}
+export function cloneCanvas(src: HTMLCanvasElement) {
+  const c = makeCanvas(src.width, src.height)
+  ctxOf(c).drawImage(src, 0, 0)
+  return c
+}
+
+export function rotate(p: Pt, a: number): Pt {
+  const c = Math.cos(a), s = Math.sin(a)
+  return { x: p.x * c - p.y * s, y: p.x * s + p.y * c }
+}
+/** Точка холста -> координаты слоя относительно его центра */
+export const toLocal = (l: Layer, p: Pt) => rotate({ x: p.x - l.x, y: p.y - l.y }, -l.rot)
+export function fromLocal(l: Layer, p: Pt): Pt {
+  const r = rotate(p, l.rot)
+  return { x: r.x + l.x, y: r.y + l.y }
+}
+
+// ---------- текст ----------
+const LINE = 1.25
+const fontOf = (l: TextLayer) => `${l.bold ? 700 : 400} ${l.fontSize}px ${l.font}`
+let measureCtx: CanvasRenderingContext2D | null = null
+/** Пересчитывает размер текстового слоя, удерживая левый верхний угол на месте */
+export function fitText(l: TextLayer): TextLayer {
+  measureCtx ??= ctxOf(makeCanvas(1, 1))
+  measureCtx.font = fontOf(l)
+  const lines = l.text.split('\n')
+  const w = Math.max(l.fontSize * 0.4, ...lines.map(s => measureCtx!.measureText(s).width))
+  const h = lines.length * l.fontSize * LINE
+  const d = rotate({ x: (w - l.w) / 2, y: (h - l.h) / 2 }, l.rot)
+  return { ...l, w, h, x: l.x + d.x, y: l.y + d.y }
+}
+
+// ---------- отрисовка ----------
+function paintContent(ctx: CanvasRenderingContext2D, l: Layer) {
+  const { w, h } = l
+  if (isBitmap(l)) { ctx.drawImage(l.src, -w / 2, -h / 2, w, h); return }
+  if (l.type === 'text') {
+    ctx.font = fontOf(l); ctx.fillStyle = l.color; ctx.textBaseline = 'middle'
+    l.text.split('\n').forEach((s, i) => ctx.fillText(s, -w / 2, -h / 2 + (i + 0.5) * l.fontSize * LINE))
+    return
+  }
+  const sw = l.strokeWidth
+  ctx.beginPath()
+  if (l.kind === 'line') {
+    ctx.lineCap = 'round'; ctx.lineWidth = sw; ctx.strokeStyle = l.stroke
+    ctx.moveTo(-w / 2, 0); ctx.lineTo(w / 2, 0); ctx.stroke()
+  } else if (l.kind === 'arrow') {
+    const head = Math.min(w, sw * 4 + 6), half = head * 0.45, t = sw / 2, neck = w / 2 - head
+    ctx.fillStyle = l.stroke
+    ctx.moveTo(-w / 2, -t); ctx.lineTo(neck, -t); ctx.lineTo(neck, -half); ctx.lineTo(w / 2, 0)
+    ctx.lineTo(neck, half); ctx.lineTo(neck, t); ctx.lineTo(-w / 2, t); ctx.closePath(); ctx.fill()
+  } else {
+    if (l.kind === 'rect') ctx.rect(-w / 2, -h / 2, w, h)
+    else ctx.ellipse(0, 0, w / 2, h / 2, 0, 0, Math.PI * 2)
+    if (l.fill) { ctx.fillStyle = l.fill; ctx.fill() }
+    if (sw > 0) { ctx.lineWidth = sw; ctx.strokeStyle = l.stroke; ctx.stroke() }
+  }
+}
+let scratch: HTMLCanvasElement | null = null
+export function drawLayer(ctx: CanvasRenderingContext2D, l: Layer) {
+  if (!l.visible || l.opacity <= 0) return
+  const place = (c: CanvasRenderingContext2D) => { c.translate(l.x, l.y); c.rotate(l.rot); paintContent(c, l) }
+  ctx.save()
+  if (l.opacity < 1 && l.type === 'shape' && l.fill) {
+    // Заливка и обводка перекрываются: чтобы прозрачность была ровной, рисуем фигуру отдельно
+    const { width, height } = ctx.canvas
+    scratch ??= makeCanvas(1, 1)
+    scratch.width = width; scratch.height = height
+    const t = ctxOf(scratch)
+    t.setTransform(ctx.getTransform())
+    place(t)
+    ctx.globalAlpha = l.opacity
+    ctx.resetTransform()
+    ctx.drawImage(scratch, 0, 0)
+  } else {
+    ctx.globalAlpha = l.opacity
+    place(ctx)
+  }
+  ctx.restore()
+}
+export function drawLayers(ctx: CanvasRenderingContext2D, layers: Layer[]) {
+  for (const l of layers) drawLayer(ctx, l)
+}
+export function flatten(doc: Doc, layers = doc.layers, background?: string) {
+  const c = makeCanvas(doc.w, doc.h), ctx = ctxOf(c)
+  ctx.imageSmoothingQuality = 'high'
+  if (background) { ctx.fillStyle = background; ctx.fillRect(0, 0, c.width, c.height) }
+  drawLayers(ctx, layers)
+  return c
+}
+
+let probe: CanvasRenderingContext2D | null = null
+/** Цвет одного пикселя: рисуем слои в холст 1×1 */
+export function samplePixel(layers: Layer[], p: Pt) {
+  probe ??= makeCanvas(1, 1).getContext('2d', { willReadFrequently: true })!
+  probe.resetTransform(); probe.clearRect(0, 0, 1, 1)
+  probe.translate(-Math.floor(p.x), -Math.floor(p.y))
+  drawLayers(probe, layers)
+  return probe.getImageData(0, 0, 1, 1).data
+}
+export function sampleHex(doc: Doc, p: Pt): string | null {
+  if (p.x < 0 || p.y < 0 || p.x >= doc.w || p.y >= doc.h) return null
+  const [r, g, b, a] = samplePixel(doc.layers, p)
+  return a === 0 ? null : '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('')
+}
+
+export function inBox(l: Layer, p: Pt, pad = 0) {
+  const q = toLocal(l, p)
+  return Math.abs(q.x) <= l.w / 2 + pad && Math.abs(q.y) <= l.h / 2 + pad
+}
+export function hitLayer(doc: Doc, p: Pt, pad: number): Layer | null {
+  for (let i = doc.layers.length - 1; i >= 0; i--) {
+    const l = doc.layers[i]
+    if (!l.visible || l.locked || !inBox(l, p, isBitmap(l) ? 0 : pad)) continue
+    // У растровых слоёв прозрачные места не считаются попаданием
+    if (isBitmap(l) && samplePixel([{ ...l, opacity: 1 }], p)[3] < 8) continue
+    return l
+  }
+  return null
+}
+
+// ---------- рисование ----------
+export function newPaintLayer(doc: Doc, name: string): BitmapLayer {
+  return {
+    id: uid(), type: 'paint', name, src: makeCanvas(doc.w, doc.h), x: doc.w / 2, y: doc.h / 2,
+    w: doc.w, h: doc.h, rot: 0, opacity: 1, visible: true, locked: false,
+  }
+}
+/** Копия слоя рисования, чьи пиксели совпадают с пикселями холста */
+export function alignedCopy(doc: Doc, l: BitmapLayer): BitmapLayer {
+  const same = l.rot === 0 && l.w === doc.w && l.h === doc.h && l.x === doc.w / 2 && l.y === doc.h / 2
+    && l.src.width === doc.w && l.src.height === doc.h
+  const src = same ? cloneCanvas(l.src) : flatten(doc, [{ ...l, opacity: 1, visible: true }])
+  return { ...l, src, x: doc.w / 2, y: doc.h / 2, w: doc.w, h: doc.h, rot: 0 }
+}
+
+/** Пиксели, похожие на указанный: связная область или все похожие на картинке. 1 — подходит. */
+function similarMask(img: ImageData, p: Pt, tolerancePct: number, contiguous = true): Uint8Array {
+  const { width: w, height: h, data } = img
+  const tol = tolerancePct * 2.55
+  const sx = Math.floor(p.x), sy = Math.floor(p.y), s = (sy * w + sx) * 4
+  const [r0, g0, b0, a0] = [data[s], data[s + 1], data[s + 2], data[s + 3]]
+  const seen = new Uint8Array(w * h)
+  const ok = (i: number) => {
+    if (seen[i]) return false
+    const k = i * 4
+    return Math.abs(data[k] - r0) <= tol && Math.abs(data[k + 1] - g0) <= tol
+      && Math.abs(data[k + 2] - b0) <= tol && Math.abs(data[k + 3] - a0) <= tol
+  }
+  if (!contiguous) {
+    for (let i = 0; i < seen.length; i++) if (ok(i)) seen[i] = 1
+    return seen
+  }
+  const stack = [sy * w + sx]
+  while (stack.length) {
+    const i = stack.pop()!
+    if (!ok(i)) continue
+    const row = i - (i % w), end = row + w
+    let a = i, b = i
+    while (a > row && ok(a - 1)) a--
+    while (b + 1 < end && ok(b + 1)) b++
+    seen.fill(1, a, b + 1)
+    for (const off of [-w, w]) {
+      const from = a + off, to = b + off
+      if (from < 0 || from >= w * h) continue
+      let run = false
+      for (let j = from; j <= to; j++) {
+        const m = ok(j)
+        if (m && !run) stack.push(j)
+        run = m
+      }
+    }
+  }
+  return seen
+}
+/** Заливка связной области. Возвращает холст с закрашенными пикселями. */
+export function floodFill(img: ImageData, p: Pt, hex: string, tolerancePct: number): HTMLCanvasElement {
+  const { width: w, height: h } = img
+  const seen = similarMask(img, p, tolerancePct)
+  const n = parseInt(hex.slice(1), 16)
+  const out = new ImageData(w, h), o = out.data
+  for (let i = 0; i < seen.length; i++) if (seen[i]) {
+    const k = i * 4
+    o[k] = n >> 16; o[k + 1] = (n >> 8) & 255; o[k + 2] = n & 255; o[k + 3] = 255
+  }
+  const c = makeCanvas(w, h)
+  ctxOf(c).putImageData(out, 0, 0)
+  return c
+}
+
+/** Делает прозрачными пиксели слоя, похожие на пиксель под точкой холста, и слегка смягчает край */
+export function eraseSimilar(l: BitmapLayer, p: Pt, tolerancePct: number, contiguous: boolean): BitmapLayer {
+  const { width: w, height: h } = l.src, q = toLocal(l, p)
+  const clamp = (v: number, n: number) => Math.min(n - 1, Math.max(0, Math.floor(v)))
+  const at = { x: clamp((q.x / l.w + 0.5) * w, w), y: clamp((q.y / l.h + 0.5) * h, h) }
+  const img = ctxOf(l.src).getImageData(0, 0, w, h), d = img.data
+  const mask = similarMask(img, at, tolerancePct, contiguous)
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+    if (mask[i]) { d[i * 4 + 3] = 0; continue }
+    const n = (x > 0 ? mask[i - 1] : 0) + (x < w - 1 ? mask[i + 1] : 0) + (y > 0 ? mask[i - w] : 0) + (y < h - 1 ? mask[i + w] : 0)
+    if (n) d[i * 4 + 3] *= 1 - n / 5
+  }
+  const src = makeCanvas(w, h)
+  ctxOf(src).putImageData(img, 0, 0)
+  return { ...l, src }
+}
+
+// ---------- выделение ----------
+export type Fragment = Rect & { src: HTMLCanvasElement }
+export function boundsOf(pts: Pt[]): Rect {
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity
+  for (const p of pts) { x1 = Math.min(x1, p.x); y1 = Math.min(y1, p.y); x2 = Math.max(x2, p.x); y2 = Math.max(y2, p.y) }
+  return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 }
+}
+function tracePath(ctx: CanvasRenderingContext2D, pts: Pt[]) {
+  ctx.beginPath()
+  pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)))
+  ctx.closePath()
+}
+export function overlaps(l: Layer, region: Pt[]) {
+  const a = boundsOf(region)
+  const b = boundsOf([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => fromLocal(l, { x: (x * l.w) / 2, y: (y * l.h) / 2 })))
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+/** Копия выделенного участка; k — во сколько раз фрагмент подробнее холста */
+export function copyRegion(layers: Layer[], region: Pt[], k = 1): Fragment {
+  const b = boundsOf(region), x = Math.floor(b.x), y = Math.floor(b.y)
+  const w = Math.max(1, Math.ceil(b.x + b.w) - x), h = Math.max(1, Math.ceil(b.y + b.h) - y)
+  const src = makeCanvas(w * k, h * k), ctx = ctxOf(src)
+  ctx.scale(src.width / w, src.height / h); ctx.translate(-x, -y)
+  tracePath(ctx, region); ctx.clip()
+  drawLayers(ctx, layers)
+  return { src, x, y, w, h }
+}
+
+/** Размытие тремя проходами среднего по соседям, края отражаются. Работает в premultiplied alpha. */
+function boxBlur(px: Float32Array<ArrayBuffer>, w: number, h: number, r: number) {
+  let a = px, b = new Float32Array(px.length)
+  const pass = (n: number, lines: number, step: number, stride: number) => {
+    const at = (line: number, i: number) => {
+      const m = ((i % (2 * n)) + 2 * n) % (2 * n)
+      return line * stride + (m < n ? m : 2 * n - 1 - m) * step
+    }
+    for (let line = 0; line < lines; line++) for (let c = 0; c < 4; c++) {
+      let sum = 0
+      for (let i = -r; i <= r; i++) sum += a[at(line, i) + c]
+      for (let i = 0; i < n; i++) {
+        b[at(line, i) + c] = sum / (2 * r + 1)
+        sum += a[at(line, i + r + 1) + c] - a[at(line, i - r) + c]
+      }
+    }
+    [a, b] = [b, a]
+  }
+  for (let k = 0; k < 3; k++) { pass(w, h, 4, w * 4); pass(h, w, w * 4, 4) }
+  return a
+}
+export type Effect = 'blur' | 'pixel'
+/** Скрытый участок отдельной картинкой, которая ложится поверх исходника */
+export function hideRegion(layers: Layer[], region: Pt[], effect: Effect, strength: number): Fragment {
+  const b = boundsOf(region)
+  const box = [{ x: b.x, y: b.y }, { x: b.x + b.w, y: b.y }, { x: b.x + b.w, y: b.y + b.h }, { x: b.x, y: b.y + b.h }]
+  const f = copyRegion(layers, box), { w, h } = f
+  const cell = Math.max(4, Math.round(Math.min(w, h) * (0.03 + strength * 0.002)))
+  const img = ctxOf(f.src).getImageData(0, 0, w, h), d = img.data
+  // Усредняем по клеткам: для пикселизации это и есть результат, для размытия — уменьшенная копия
+  const step = effect === 'pixel' ? cell : Math.max(1, Math.floor(cell / 6))
+  // Целое число клеток по ширине и высоте, чтобы у края не оставалось узких полосок
+  const sw = Math.max(1, Math.round(w / step)), sh = Math.max(1, Math.round(h / step))
+  let small = new Float32Array(sw * sh * 4)
+  const count = new Uint32Array(sw * sh)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4, n = Math.floor((y * sh) / h) * sw + Math.floor((x * sw) / w), al = d[i + 3] / 255
+    small[n * 4] += d[i] * al; small[n * 4 + 1] += d[i + 1] * al; small[n * 4 + 2] += d[i + 2] * al; small[n * 4 + 3] += al
+    count[n]++
+  }
+  for (let n = 0; n < count.length; n++) for (let c = 0; c < 4; c++) small[n * 4 + c] /= count[n]
+  if (effect === 'blur') small = boxBlur(small, sw, sh, Math.max(1, Math.round((cell * 0.6) / step)))
+  const v = [0, 0, 0, 0]
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (effect === 'pixel') {
+      const n = (Math.floor((y * sh) / h) * sw + Math.floor((x * sw) / w)) * 4
+      for (let c = 0; c < 4; c++) v[c] = small[n + c]
+    } else {
+      const fx = Math.min(sw - 1, Math.max(0, ((x + 0.5) * sw) / w - 0.5)), fy = Math.min(sh - 1, Math.max(0, ((y + 0.5) * sh) / h - 0.5))
+      const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1), tx = fx - x0, ty = fy - y0
+      for (let c = 0; c < 4; c++) {
+        v[c] = (small[(y0 * sw + x0) * 4 + c] * (1 - tx) + small[(y0 * sw + x1) * 4 + c] * tx) * (1 - ty)
+          + (small[(y1 * sw + x0) * 4 + c] * (1 - tx) + small[(y1 * sw + x1) * 4 + c] * tx) * ty
+      }
+    }
+    const i = (y * w + x) * 4, al = v[3]
+    if (al > 0) { d[i] = v[0] / al; d[i + 1] = v[1] / al; d[i + 2] = v[2] / al }
+    // Не прозрачнее исходника, иначе сквозь размытие проступит то, что скрывали
+    d[i + 3] = Math.max(d[i + 3], al * 255)
+  }
+  ctxOf(f.src).putImageData(img, 0, 0)
+  const src = makeCanvas(w, h), ctx = ctxOf(src)
+  ctx.translate(-f.x, -f.y)
+  tracePath(ctx, region); ctx.clip()
+  ctx.drawImage(f.src, f.x, f.y)
+  return { ...f, src }
+}
+export function eraseRegion(l: BitmapLayer, region: Pt[]): BitmapLayer {
+  const src = cloneCanvas(l.src), ctx = ctxOf(src)
+  ctx.scale(src.width / l.w, src.height / l.h)
+  ctx.translate(l.w / 2, l.h / 2); ctx.rotate(-l.rot); ctx.translate(-l.x, -l.y)
+  ctx.globalCompositeOperation = 'destination-out'
+  tracePath(ctx, region); ctx.fill()
+  return { ...l, src }
+}
+
+// ---------- размер ----------
+/** Пропорционально меняет размер картинки вместе со всеми слоями */
+export function resizeDoc(doc: Doc, w: number): Doc {
+  const k = w / doc.w, h = Math.max(1, Math.round(doc.h * k)), ky = h / doc.h
+  return {
+    w, h, layers: doc.layers.map((l): Layer => {
+      const n = { ...l, x: l.x * k, y: l.y * ky, w: l.w * k, h: l.h * (l.rot === 0 ? ky : k) }
+      if (n.type === 'text') return fitText({ ...n, fontSize: n.fontSize * k })
+      if (n.type === 'shape') return { ...n, strokeWidth: n.strokeWidth * k }
+      return n
+    }),
+  }
+}
+
+// ---------- обрезка ----------
+export function cropDoc(doc: Doc, r: Rect): Doc {
+  return { w: r.w, h: r.h, layers: doc.layers.map(l => ({ ...l, x: l.x - r.x, y: l.y - r.y })) }
+}
+/** Обрезает один растровый слой, сохраняя его исходное разрешение */
+export function cropLayer(l: BitmapLayer, r: Rect): BitmapLayer {
+  const k = l.src.width / l.w
+  const c = makeCanvas(r.w * k, r.h * k), ctx = ctxOf(c)
+  ctx.scale(c.width / r.w, c.height / r.h); ctx.translate(-r.x, -r.y)
+  drawLayer(ctx, { ...l, opacity: 1, visible: true })
+  return { ...l, src: c, x: r.x + r.w / 2, y: r.y + r.h / 2, w: r.w, h: r.h, rot: 0 }
+}
+
+// ---------- файлы ----------
+export async function loadImage(file: Blob): Promise<HTMLCanvasElement> {
+  const url = URL.createObjectURL(file)
+  try {
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    const c = makeCanvas(img.naturalWidth || 1000, img.naturalHeight || 1000)
+    ctxOf(c).drawImage(img, 0, 0, c.width, c.height)
+    return c
+  } finally { URL.revokeObjectURL(url) }
+}
+export type Format = 'png' | 'jpeg' | 'webp'
+export function exportDoc(doc: Doc, format: Format, quality: number): Promise<Blob> {
+  const c = flatten(doc, doc.layers, format === 'jpeg' ? '#ffffff' : undefined)
+  return new Promise((res, rej) => c.toBlob(b => {
+    if (!b) rej(new Error('Не удалось сохранить: картинка слишком большая'))
+    else if (b.type !== `image/${format}`) rej(new Error(`Этот браузер не умеет сохранять ${format.toUpperCase()}. Выберите PNG или JPG`))
+    else res(b)
+  }, `image/${format}`, quality))
+}
