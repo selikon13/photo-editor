@@ -4,10 +4,19 @@ import {
   boundsOf, ctxOf, drawLayers, fitText, fromLocal, hitLayer, inBox, isBitmap, isLine, Layer, Pt, Rect, rotate, sampleHex,
   ShapeKind, ShapeLayer, TextLayer, toLocal, uid,
 } from '../lib/model'
+import { isTouch } from '../lib/touch'
 
 type View = { z: number; x: number; y: number }
 type Handle = { hx: number; hy: number; rot?: boolean }
 type Gesture = { move(p: Pt, e: PointerEvent): void; up?(): void }
+type Saved = Pick<typeof ed, 'sel' | 'crop' | 'region' | 'tool'>
+/** One finger on the canvas. The tool starts only once the finger moves or lifts, so a pinch leaves no marks. */
+type Press = { id: number; x: number; y: number; far: number; p: Pt; last: Pt; started: boolean; saved: Saved }
+type Pinch = { c: Pt; d: number; v: View } | null
+
+/** The last pointer was a finger: larger handles and hit areas */
+let finger = isTouch()
+const TAP_TOOLS = ['fill', 'magic', 'text', 'pick']
 
 const ACCENT = '#e8a33d'
 const SHAPE_NAMES: Record<ShapeKind, string> = { line: 'Линия', arrow: 'Стрелка', rect: 'Прямоугольник', ellipse: 'Круг' }
@@ -21,7 +30,7 @@ function handlesOf(l: Layer): Handle[] {
   return l.type === 'text' ? [...CORNERS, rot] : [...CORNERS, ...SIDES, rot]
 }
 function handlePos(l: Layer, h: Handle, z: number): Pt {
-  return fromLocal(l, { x: (h.hx * l.w) / 2, y: (h.hy * l.h) / 2 - (h.rot ? 28 / z : 0) })
+  return fromLocal(l, { x: (h.hx * l.w) / 2, y: (h.hy * l.h) / 2 - (h.rot ? (finger ? 40 : 28) / z : 0) })
 }
 
 export const view: { current: View; zoomBy(k: number): void; fit(): void } = {
@@ -31,7 +40,8 @@ export const view: { current: View; zoomBy(k: number): void; fit(): void } = {
 export function Stage() {
   useEditor()
   const ref = useRef<HTMLCanvasElement>(null)
-  const st = useRef({ hover: null as Pt | null, gesture: null as Gesture | null, space: false, raf: 0 })
+  const st = useRef({ hover: null as Pt | null, gesture: null as Gesture | null, space: false, raf: 0,
+    owner: -1, press: null as Press | null, touches: new Map<number, Pt>(), pinching: false, pinch: null as Pinch, fitted: null as View | null })
   const toDoc = (sx: number, sy: number): Pt => ({ x: (sx - view.current.x) / view.current.z, y: (sy - view.current.y) / view.current.z })
   const posOf = (e: { clientX: number; clientY: number }): Pt => {
     const b = ref.current!.getBoundingClientRect()
@@ -58,7 +68,8 @@ export function Stage() {
     const S = (p: Pt) => ({ x: p.x * z + x, y: p.y * z + y })
     const knob = (p: Pt, round = false) => {
       ctx.beginPath()
-      if (round) ctx.arc(p.x, p.y, 5.5, 0, 7); else ctx.rect(p.x - 4.5, p.y - 4.5, 9, 9)
+      const r = finger ? 7.5 : 4.5
+      if (round) ctx.arc(p.x, p.y, r + 1, 0, 7); else ctx.rect(p.x - r, p.y - r, r * 2, r * 2)
       ctx.fillStyle = '#fff'; ctx.fill(); ctx.strokeStyle = '#1d1e20'; ctx.lineWidth = 1; ctx.stroke()
     }
     const outline = (l: Layer) => {
@@ -115,8 +126,9 @@ export function Stage() {
   const fit = () => {
     const c = ref.current, d = ed.doc
     if (!c || !d) return
-    const z = Math.min((c.clientWidth - 64) / d.w, (c.clientHeight - 80) / d.h, 1)
-    view.current = { z, x: (c.clientWidth - d.w * z) / 2, y: (c.clientHeight - d.h * z) / 2 }
+    const small = c.clientWidth < 600 || c.clientHeight < 400
+    const z = Math.max(0.02, Math.min((c.clientWidth - (small ? 24 : 64)) / d.w, (c.clientHeight - (small ? 24 : 80)) / d.h, 1))
+    st.current.fitted = view.current = { z, x: (c.clientWidth - d.w * z) / 2, y: (c.clientHeight - d.h * z) / 2 }
     ed.bump()
   }
   useEffect(fit, [ed.fitRequest])
@@ -143,7 +155,15 @@ export function Stage() {
       redraw()
     }
     const blur = () => { st.current.space = false }
-    const ro = new ResizeObserver(redraw)
+    let W = c.clientWidth, H = c.clientHeight
+    const ro = new ResizeObserver(() => {
+      const dx = (c.clientWidth - W) / 2, dy = (c.clientHeight - H) / 2
+      W = c.clientWidth; H = c.clientHeight
+      if (!dx && !dy) return redraw()
+      // A panel opened or the phone turned: keep the photo fitted, or keep the same spot in the center
+      if (view.current === st.current.fitted) fit()
+      else { view.current = { ...view.current, x: view.current.x + dx, y: view.current.y + dy }; redraw() }
+    })
     ro.observe(c)
     c.addEventListener('wheel', wheel, { passive: false })
     window.addEventListener('keydown', space); window.addEventListener('keyup', space); window.addEventListener('blur', blur)
@@ -155,7 +175,14 @@ export function Stage() {
 
   const near = (l: Layer, hs: Handle[], p: Pt) => {
     const z = view.current.z
-    return hs.find(h => { const q = handlePos(l, h, z); return Math.hypot(q.x - p.x, q.y - p.y) * z <= 11 })
+    // Fingers get a wider area, but on a small layer it must leave room to grab the layer itself
+    const side = (isLine(l) ? l.w : Math.min(l.w, l.h)) * z
+    let best: Handle | undefined, min = finger ? Math.min(24, Math.max(11, side / 3)) : 11
+    for (const h of hs) {
+      const q = handlePos(l, h, z), d = Math.hypot(q.x - p.x, q.y - p.y) * z
+      if (d <= min) { best = h; min = d }
+    }
+    return best
   }
   const cursor = (p: Pt | null) => {
     const c = ref.current
@@ -171,7 +198,7 @@ export function Stage() {
     else if (ed.tool === 'text') cur = 'text'
     else if (p && ed.doc && ed.tool === 'select') {
       const s = ed.selected, h = s && !s.locked && s.visible ? near(s, handlesOf(s), p) : undefined
-      cur = h ? boxCursor(s!, h) : hitLayer(ed.doc, p, 6 / view.current.z) ? 'move' : 'default'
+      cur = h ? boxCursor(s!, h) : hitLayer(ed.doc, p, (finger ? 14 : 6) / view.current.z) ? 'move' : 'default'
     } else if (p && ed.tool === 'crop' && ed.crop) {
       const l = rectLayer(ed.crop), h = near(l, [...CORNERS, ...SIDES], p)
       cur = h ? boxCursor(l, h) : inBox(l, p) && !cropIsFull() ? 'move' : 'crosshair'
@@ -346,16 +373,12 @@ export function Stage() {
     }
   }
 
-  const down = (e: React.PointerEvent) => {
-    const doc = ed.doc
-    if (!doc || st.current.gesture || (e.button !== 0 && e.button !== 1)) return
-    (document.activeElement as HTMLElement | null)?.blur?.()
-    e.preventDefault()
-    ref.current!.setPointerCapture(e.pointerId)
-    const p = posOf(e), t = ed.tool
+  /** Starts the current tool at a point */
+  const start = (p: Pt, e: PointerEvent) => {
+    const doc = ed.doc!, t = ed.tool
     let g: Gesture | null = null
     const paints = t === 'brush' || t === 'fill'
-    if (e.button === 1 || st.current.space) g = panGesture(e.nativeEvent)
+    if (e.button === 1 || st.current.space) g = panGesture(e)
     else if (t === 'pick' || (paints && e.altKey)) {
       const hex = sampleHex(doc, p)
       if (hex) { ed.set({ color: hex }); if (t === 'pick') setTool('brush') }
@@ -363,32 +386,108 @@ export function Stage() {
     else if (t === 'fill') ed.fillAt(p)
     else if (t === 'magic') ed.magicErase(p)
     else if (t === 'region') g = regionGesture(p)
-    else if (t === 'text') { ed.addText(p); return }
+    else if (t === 'text') ed.addText(p)
     else if (t === 'crop') g = cropGesture(p)
     else if (t === 'select') {
       const s = ed.selected, h = s && !s.locked && s.visible ? near(s, handlesOf(s), p) : undefined
       if (s && h) g = handleGesture(s, h)
       else {
-        const hit = hitLayer(doc, p, 6 / view.current.z) ?? (s && !s.locked && s.visible && inBox(s, p) ? s : null)
+        const hit = hitLayer(doc, p, (finger ? 14 : 6) / view.current.z) ?? (s && !s.locked && s.visible && inBox(s, p) ? s : null)
         ed.set({ sel: hit?.id ?? null })
         if (hit) g = moveGesture(hit, p)
       }
     } else g = shapeGesture(p, t)
     st.current.gesture = g
   }
+  /** Position and spread of the fingers: the base that a pinch is measured from */
+  const spread = () => {
+    const [a, b] = [...st.current.touches.values()], r = ref.current!.getBoundingClientRect()
+    return { c: { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top }, d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) }
+  }
+  const rebase = () => { st.current.pinch = st.current.touches.size > 1 ? { ...spread(), v: view.current } : null }
+  const pinchMove = () => {
+    const s = st.current.pinch
+    if (!s) return
+    const { c, d } = spread(), z = Math.min(32, Math.max(0.02, (s.v.z * d) / s.d)), q = z / s.v.z
+    view.current = { z, x: c.x - (s.c.x - s.v.x) * q, y: c.y - (s.c.y - s.v.y) * q }
+    ed.bump()
+  }
+  const touchDown = (e: React.PointerEvent) => {
+    const s = st.current
+    // A primary touch means no other fingers are down: forget any that were lost
+    if (e.isPrimary) { s.touches.clear(); s.pinching = false; s.pinch = null }
+    s.touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (s.touches.size === 1) {
+      const p = posOf(e), { sel, crop, region, tool } = ed
+      s.press = { id: e.pointerId, x: e.clientX, y: e.clientY, far: 0, p, last: p, started: false, saved: { sel, crop, region, tool } }
+      s.hover = p
+      redraw()
+      return
+    }
+    if (!s.pinching) {
+      // A palm or a stray finger must not ruin an edit that is well under way
+      if (s.press?.started && s.press.far > 24) return
+      if (s.press?.started) { s.gesture = null; ed.cancel(); ed.set(s.press.saved) }
+      s.press = null; s.hover = null; s.pinching = true
+    }
+    rebase()
+  }
+
+  const down = (e: React.PointerEvent) => {
+    const s = st.current
+    if (!ed.doc || (e.button !== 0 && e.button !== 1)) return
+    const touch = e.pointerType === 'touch'
+    if (s.gesture && !(touch && s.press)) return
+    finger = touch
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    e.preventDefault()
+    ref.current!.setPointerCapture(e.pointerId)
+    if (touch) return touchDown(e)
+    if (s.pinching || s.press) return
+    s.owner = e.pointerId
+    start(posOf(e), e.nativeEvent)
+  }
   const move = (e: React.PointerEvent) => {
-    const g = st.current.gesture
-    const n = e.nativeEvent
-    if (g) for (const ev of n.getCoalescedEvents?.().length ? n.getCoalescedEvents() : [n]) g.move(posOf(ev), n)
-    st.current.hover = posOf(e)
-    cursor(st.current.hover)
+    const s = st.current, n = e.nativeEvent, press = s.press
+    if (e.pointerType === 'touch') {
+      if (!s.touches.has(e.pointerId)) return
+      s.touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (s.pinching) return pinchMove()
+      if (press?.id !== e.pointerId) return
+      press.last = posOf(e)
+      press.far = Math.max(press.far, Math.hypot(e.clientX - press.x, e.clientY - press.y))
+      if (!press.started && press.far > 6 && !TAP_TOOLS.includes(ed.tool)) { press.started = true; s.owner = e.pointerId; start(press.p, n) }
+    } else if (s.press || s.pinching) return
+    const g = s.gesture
+    if (g && e.pointerId === s.owner) for (const ev of n.getCoalescedEvents?.().length ? n.getCoalescedEvents() : [n]) g.move(posOf(ev), n)
+    s.hover = posOf(e)
+    cursor(s.hover)
     redraw()
   }
-  const end = () => {
+  const finish = () => {
     const g = st.current.gesture
     st.current.gesture = null
     g?.up?.()
     cursor(st.current.hover)
+  }
+  const end = (e: React.PointerEvent) => {
+    const s = st.current, press = s.press
+    if (e.pointerType !== 'touch') { if (e.pointerId === s.owner) finish(); return }
+    s.touches.delete(e.pointerId)
+    if (s.pinching) {
+      rebase()
+      if (!s.touches.size) s.pinching = false
+      return
+    }
+    if (press?.id !== e.pointerId) return
+    s.press = null
+    if (!press.started) {
+      if (e.type === 'pointercancel' || !ed.doc) return
+      // The eyedropper takes the color where the finger lifts; other tools need a tap in place
+      if (ed.tool === 'pick') start(press.last, e.nativeEvent)
+      else if (press.far <= 16) start(press.p, e.nativeEvent)
+    }
+    finish()
   }
 
   return (
@@ -397,8 +496,8 @@ export function Stage() {
       onPointerDown={down} onPointerMove={move} onPointerUp={end} onPointerCancel={end}
       onPointerLeave={() => { st.current.hover = null; redraw() }}
       onDoubleClick={e => {
-        const l = ed.tool === 'select' && ed.doc && hitLayer(ed.doc, posOf(e), 6 / view.current.z)
-        if (l && !isBitmap(l) && l.type === 'text') ed.set({ sel: l.id, focusText: ed.focusText + 1 })
+        const l = ed.tool === 'select' && ed.doc && hitLayer(ed.doc, posOf(e), (finger ? 14 : 6) / view.current.z)
+        if (l && !isBitmap(l) && l.type === 'text') ed.set({ sel: l.id, focusText: ed.focusText + 1, panel: 'tool' })
       }}
     />
   )

@@ -17,6 +17,10 @@ const P: Record<string, string> = {
   edit: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3', close: 'M6 6l12 12M18 6L6 18',
   up: 'M12 19V5M6 11l6-6 6 6', down: 'M12 5v14M6 13l6 6 6-6',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
+  sliders: 'M4 8h8M18 8h2M4 16h2M12 16h8M15 5.500a2.500 2.500 0 100 5 2.500 2.500 0 000-5zM9 13.500a2.500 2.500 0 100 5 2.500 2.500 0 000-5z',
+  layers: 'M12 4l9 5-9 5-9-5zM3 14l9 5 9-5',
+  addPhoto: 'M20 11V5H4v14h8M4 16l5-5 4 4M18 15v6M15 18h6',
+  resize: 'M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7',
   merge: 'M12 3v10M8 9.500l4 4 4-4M4 17h16M4 21h16', plus: 'M12 5v14M5 12h14', minus: 'M5 12h14',
 }
 export const Icon = ({ n }: { n: string }) => (

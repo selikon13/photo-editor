@@ -1,6 +1,7 @@
 import { ed, RegionShape, setTool } from '../lib/editor'
 import { isBitmap } from '../lib/model'
-import { HINTS, TOOLS } from '../lib/tools'
+import { HINTS, TOOLS, TOUCH_HINTS } from '../lib/tools'
+import { isTouch } from '../lib/touch'
 import { Check, Color, Slider } from './Controls'
 
 const SWATCHES = ['#ffffff', '#000000', '#e5383b', '#f48c06', '#ffd60a', '#2b9348', '#1d7fd6', '#7b2cbf']
@@ -49,7 +50,7 @@ export function ToolPanel() {
         {s && isBitmap(s) && <Check label={`Только слой «${s.name}»`} value={ed.layerOnly} onChange={layerOnly => ed.set({ layerOnly })} />}
         <div className="row"><button className="primary" onClick={() => ed.applyCrop()}>Обрезать</button><button onClick={() => setTool('select')}>Отмена</button></div>
       </>}
-      <p className="hint">{HINTS[t]}</p>
+      <p className="hint">{(isTouch() && TOUCH_HINTS[t]) || HINTS[t]}</p>
     </section>
   )
 }

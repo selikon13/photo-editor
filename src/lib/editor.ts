@@ -3,6 +3,7 @@ import {
   alignedCopy, copyRegion, cropDoc, cropLayer, ctxOf, Doc, Effect, eraseRegion, eraseSimilar, fitText, Fragment, flatten, floodFill, hideRegion, isBitmap, Layer, loadImage,
   makeCanvas, newPaintLayer, overlaps, Pt, Rect, resizeDoc, samplePixel, TextLayer, uid, BitmapLayer,
 } from './model'
+import { isTouch } from './touch'
 
 export type Tool = 'select' | 'brush' | 'eraser' | 'fill' | 'pick' | 'text' | 'line' | 'arrow' | 'rect' | 'ellipse' | 'crop' | 'region' | 'magic'
 export type RegionShape = 'rect' | 'ellipse' | 'lasso'
@@ -33,6 +34,8 @@ class Editor {
   /** The copy is also in the system clipboard, so check against it when pasting */
   clipShared = false
   toast = ''
+  /** Which panel is open on a narrow screen; a wide one always shows everything */
+  panel: 'tool' | 'layers' | null = null
   fitRequest = 0
   focusText = 0
   version = 0
@@ -246,7 +249,7 @@ class Editor {
         .then(() => { if (this.clip === clip) this.clipShared = true }, () => {})
     } catch { /* the system clipboard is unavailable; pasting inside the editor still works */ }
     if (cut) this.eraseSelection()
-    this.say(`${cut ? 'Вырезано' : 'Скопировано'}. Вставить: ⌘V, можно и в другое фото`)
+    this.say(`${cut ? 'Вырезано' : 'Скопировано'}. ${isTouch() ? 'Нажмите «Вставить»' : 'Вставить: ⌘V'}, можно и в другое фото`)
     return true
   }
   eraseSelection() {
@@ -296,7 +299,7 @@ class Editor {
 
   addText(p: Pt) {
     const d = this.doc!, fontSize = Math.max(14, Math.round(Math.min(d.w, d.h) * 0.07))
-    this.tool = 'select'; this.focusText++
+    this.tool = 'select'; this.focusText++; this.panel = 'tool'
     this.add(fitText({
       id: uid(), type: 'text', name: 'Текст', text: 'Текст', color: this.color, fontSize, font: 'Arial, sans-serif', bold: false,
       x: p.x, y: p.y, w: 0, h: 0, rot: 0, opacity: 1, visible: true, locked: false,
@@ -368,6 +371,8 @@ export function setTool(t: Tool) {
   ed.set({
     tool: t, region: null, layerOnly: (t === 'crop' || t === 'region') && !!s && s.type === 'image' && !s.locked,
     crop: t === 'crop' && ed.doc ? { x: 0, y: 0, w: ed.doc.w, h: ed.doc.h } : null,
+    // These tools are finished with buttons in the panel, so it must be open
+    panel: t === 'crop' || t === 'region' ? 'tool' : ed.panel,
   })
 }
 if (import.meta.env.DEV) Object.assign(window, { __ed: ed, __mk: makeCanvas })

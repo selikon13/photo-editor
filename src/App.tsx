@@ -96,7 +96,7 @@ export function App() {
     <main className={'start' + (drag ? ' drag' : '')} {...dnd}>
       <div>
         <h1>Фоторедактор</h1>
-        <p>Перетащите сюда одно или несколько фото или выберите их на компьютере. Они остаются у вас и никуда не отправляются.</p>
+        <p><span className="wide">Перетащите сюда одно или несколько фото или выберите их на компьютере.</span><span className="narrow">Выберите одно или несколько фото.</span> Они остаются у вас и никуда не отправляются.</p>
         {!ed.autosave && <p>Здесь работа не восстановится после перезагрузки: скорее всего, редактор уже открыт в другой вкладке.</p>}
         <button className="primary big" onClick={() => chooseFiles(true)}>Открыть фото</button>
       </div>
@@ -106,15 +106,15 @@ export function App() {
   return (
     <div className="app" {...dnd}>
       <header>
-        <button onClick={() => chooseFiles(true)}>Открыть</button>
-        <button onClick={() => chooseFiles(false)}>Добавить фото поверх</button>
+        <button className="wide" onClick={() => chooseFiles(true)}>Открыть</button>
+        <button className="compact" title="Добавить фото поверх" aria-label="Добавить фото поверх" onClick={() => chooseFiles(false)}><span className="wide">Добавить фото поверх</span><span className="narrow"><Icon n="addPhoto" /></span></button>
         <span className="gap" />
         <button className="icon" title="Отменить (⌘Z)" aria-label="Отменить" disabled={!ed.canUndo} onClick={() => ed.undo()}><Icon n="undo" /></button>
         <button className="icon" title="Повторить (⇧⌘Z)" aria-label="Повторить" disabled={!ed.canRedo} onClick={() => ed.redo()}><Icon n="redo" /></button>
-        <span className="grow"><button title="Изменить размер картинки" onClick={() => setResizing(true)}>Размер: {ed.doc!.w} × {ed.doc!.h} px</button></span>
-        <button className="icon" aria-label="Уменьшить масштаб" title="Уменьшить" onClick={() => view.zoomBy(0.8)}><Icon n="minus" /></button>
+        <span className="grow"><button className="compact" title="Изменить размер картинки" aria-label={`Изменить размер картинки, сейчас ${ed.doc!.w} × ${ed.doc!.h} px`} onClick={() => setResizing(true)}><span className="wide">Размер: {ed.doc!.w} × {ed.doc!.h} px</span><span className="narrow"><Icon n="resize" /></span></button></span>
+        <button className="icon wide" aria-label="Уменьшить масштаб" title="Уменьшить" onClick={() => view.zoomBy(0.8)}><Icon n="minus" /></button>
         <button className="zoom" title="Показать целиком (⌘0)" onClick={() => view.fit()}>{Math.round(view.current.z * 100)}%</button>
-        <button className="icon" aria-label="Увеличить масштаб" title="Увеличить" onClick={() => view.zoomBy(1.25)}><Icon n="plus" /></button>
+        <button className="icon wide" aria-label="Увеличить масштаб" title="Увеличить" onClick={() => view.zoomBy(1.25)}><Icon n="plus" /></button>
         <span className="gap" />
         <button className="primary" onClick={() => setSaving(true)}>Сохранить</button>
       </header>
@@ -123,11 +123,15 @@ export function App() {
         {TOOLS.map(t => <button key={t.id} title={`${t.name} (${t.key})`} aria-label={t.name} aria-pressed={ed.tool === t.id} onClick={() => setTool(t.id)}><Icon n={t.id} /><span>{t.name}</span><kbd>{t.key}</kbd></button>)}
       </nav>
       <div className={'work' + (drag ? ' drag' : '')}><Stage />{toast}</div>
-      <aside>
+      <aside data-panel={ed.panel ?? 'none'}>
         <ToolPanel />
         {ed.tool === 'select' && ed.selected && <LayerPanel l={ed.selected} />}
         <LayerList />
       </aside>
+      <div className="panels narrow" role="group" aria-label="Панели">
+        {([['tool', 'sliders', 'Настройки'], ['layers', 'layers', 'Слои']] as const).map(([id, icon, name]) =>
+          <button key={id} aria-expanded={ed.panel === id} onClick={() => ed.set({ panel: ed.panel === id ? null : id })}><Icon n={icon} /><span>{name}</span></button>)}
+      </div>
       {resizing && <ResizeDialog close={() => setResizing(false)} />}
       {saving && <SaveDialog close={() => setSaving(false)} />}
     </div>

@@ -2,8 +2,6 @@
 
 A layer-based photo editor that runs entirely in the browser. Your photos are never uploaded anywhere.
 
-![The editor with three open photos and a balloon pasted onto a mountain landscape](screenshots/editor.png)
-
 > The interface is currently in Russian.
 
 ## Features
@@ -17,6 +15,7 @@ A layer-based photo editor that runs entirely in the browser. Your photos are ne
 - **Blur and pixelate.** Hide faces, license plates or documents.
 - **Crop and resize.** Crop the whole picture or a single layer.
 - **Autosave.** Open photos and their layers come back after a page reload.
+- **Phones and tablets.** On a small screen the tools move to the bottom. Draw with one finger, pan and zoom with two.
 - **Export.** Save any open photo as PNG, JPG or WebP.
 
 ## Screenshots
@@ -28,6 +27,14 @@ A layer-based photo editor that runs entirely in the browser. Your photos are ne
 **Choose which photo to save, and in which format**
 
 ![The save dialog with a list of open photos and formats](screenshots/save.png)
+
+**Edit on a phone: cut out, combine, arrange layers**
+
+<p>
+  <img src="screenshots/mobile-select.png" width="32%" alt="Selecting a balloon with the lasso on a phone">
+  <img src="screenshots/mobile-editor.png" width="32%" alt="The balloon pasted onto a mountain landscape on a phone">
+  <img src="screenshots/mobile-layers.png" width="32%" alt="The layers panel open below the photo on a phone">
+</p>
 
 ## Getting started
 
@@ -83,6 +90,7 @@ photo-editor/
 │   │   ├── session.ts    # autosave to IndexedDB
 │   │   ├── encoder.ts    # background PNG compression (web worker)
 │   │   ├── tools.ts      # tool list, shortcuts and hints
+│   │   ├── touch.ts      # touch screen detection
 │   │   └── files.ts      # opening files
 │   ├── styles/
 │   │   └── global.css

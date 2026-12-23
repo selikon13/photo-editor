@@ -10,13 +10,14 @@ html, body, #root { height: 100%; margin: 0; overscroll-behavior: none; }
 h1, h2, p, ul { margin: 0; padding: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { border: 1px solid var(--line); background: transparent; border-radius: 6px; padding: 6px 12px; min-height: 34px; cursor: pointer; }
-button:hover:not(:disabled) { background: var(--hover); }
+@media (hover: hover) { button:hover:not(:disabled) { background: var(--hover); } }
 button:disabled { opacity: .35; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-.primary:hover:not(:disabled) { background: #f3b657; }
+@media (hover: hover) { .primary:hover:not(:disabled) { background: #f3b657; } }
 .icon { border-color: transparent; padding: 0; width: 34px; display: inline-grid; place-items: center; flex: none; }
 .dim { opacity: .4; }
+.narrow { display: none; }
 
 .app { height: 100%; display: grid; grid-template: 52px auto minmax(0, 1fr) / 224px minmax(0, 1fr) 272px; }
 header { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow-x: auto; }
@@ -99,3 +100,51 @@ legend { padding: 0 0 6px; }
 .format input { accent-color: var(--accent); margin: 0; }
 .format span { color: var(--muted); font-size: 13px; }
 .error { color: #ff8f8a; }
+
+/* Phones and small tablets: the canvas takes the full width, tools move to the bottom */
+@media (max-width: 860px), (max-height: 500px) and (pointer: coarse) {
+  .wide { display: none; }
+  .narrow { display: inline; }
+  body { position: fixed; inset: 0; overflow: hidden; }
+  button { min-height: 44px; }
+  input, select, textarea { font-size: 16px; } /* iOS zooms the page into smaller fields */
+  .app {
+    height: 100dvh; grid-template: auto auto minmax(0, 1fr) auto auto / minmax(0, 1fr) auto;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  header { gap: 2px; padding: 4px 8px; }
+  header .gap { display: none; }
+  header .primary { position: sticky; right: 0; padding: 0 10px; }
+  .icon { width: 44px; }
+  .compact { width: 44px; padding: 0; border-color: transparent; display: inline-grid; place-items: center; flex: none; }
+  .compact .narrow { display: grid; }
+  .zoom { width: 52px; flex: none; }
+  .photos { padding: 4px 8px; }
+  .photo { flex: none; max-width: 230px; }
+  .photo .icon { width: 40px; min-height: 44px; }
+  .work { grid-column: 1 / -1; grid-row: 3; }
+  aside { grid-column: 1 / -1; grid-row: 4; border-left: 0; border-top: 1px solid var(--line); max-height: 40dvh; overscroll-behavior: contain; }
+  aside[data-panel=none], aside[data-panel=tool] .layers, aside[data-panel=layers] section:not(.layers) { display: none; }
+  nav { grid-row: 5; flex-direction: row; padding: 4px; border-right: 0; border-top: 1px solid var(--line); overflow: auto hidden; scrollbar-width: none; }
+  nav button { width: 46px; min-height: 48px; padding: 0; justify-content: center; }
+  nav span, nav kbd { display: none; }
+  .panels { grid-row: 5; display: flex; gap: 2px; padding: 4px; background: var(--panel); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
+  .panels button { display: grid; justify-items: center; align-content: center; gap: 1px; min-height: 48px; padding: 0 5px; border-color: transparent; font-size: 11px; line-height: 1.2; }
+  .panels button[aria-expanded=true] { background: var(--hover); color: var(--accent); }
+  .slider input { height: 32px; }
+  .check { min-height: 40px; }
+  .check input { width: 22px; height: 22px; }
+  .color input { width: 52px; height: 40px; }
+  .format, .choose label { min-height: 44px; }
+  .toast { bottom: 12px; }
+  .start { height: 100dvh; }
+  dialog { max-height: calc(100dvh - 24px); overflow-y: auto; }
+}
+/* Phone on its side: little height, so the panel opens on the right */
+@media (max-height: 500px) and (min-width: 560px) and (pointer: coarse) {
+  .app { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr) auto; }
+  .work { grid-column: 1; }
+  aside { grid-column: 2; grid-row: 3; width: 272px; max-height: none; border-top: 0; border-left: 1px solid var(--line); }
+  nav, .panels { grid-row: 4; }
+  .panels { justify-content: flex-end; }
+}
