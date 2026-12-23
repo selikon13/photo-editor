@@ -2,6 +2,8 @@
 
 A layer-based photo editor that runs entirely in the browser. Your photos are never uploaded anywhere.
 
+**[Open the editor](https://photo-editor-brown.vercel.app/)**. It works on computers, phones and tablets.
+
 > The interface is currently in Russian.
 
 ## Features
