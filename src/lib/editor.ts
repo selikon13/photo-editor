@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from 'react'
 import {
-  alignedCopy, copyRegion, cropDoc, cropLayer, ctxOf, Doc, Effect, eraseRegion, eraseSimilar, fitText, Fragment, flatten, floodFill, hideRegion, isBitmap, Layer, loadImage,
+  alignedCopy, boundsOf, copyRegion, cropDoc, cropLayer, ctxOf, cutObject, Doc, Effect, eraseRegion, eraseSimilar, findObject, fitText, Fragment, flatten, floodFill, hideRegion, isBitmap, keepInside, Layer, loadImage, ObjectMask,
   makeCanvas, newPaintLayer, overlaps, Pt, Rect, resizeDoc, samplePixel, TextLayer, uid, BitmapLayer,
 } from './model'
 import { isTouch } from './touch'
 
-export type Tool = 'select' | 'brush' | 'eraser' | 'fill' | 'pick' | 'text' | 'line' | 'arrow' | 'rect' | 'ellipse' | 'crop' | 'region' | 'magic'
+export type Tool = 'select' | 'brush' | 'eraser' | 'fill' | 'pick' | 'text' | 'line' | 'arrow' | 'rect' | 'ellipse' | 'crop' | 'region' | 'magic' | 'cutout'
 export type RegionShape = 'rect' | 'ellipse' | 'lasso'
 /** An open photo: each has its own layers, selection and history */
 export type Photo = { id: string; name: string; doc: Doc; saved: Doc | null; sel: string | null; past: Doc[]; future: Doc[] }
@@ -24,10 +24,12 @@ class Editor {
   strokeWidth = 8
   shapeFill = false
   crop: Rect | null = null
+  cropShape: 'rect' | 'free' = 'rect'
   layerOnly = false
   region: Pt[] | null = null // selected area in canvas coordinates
   regionShape: RegionShape = 'rect'
   hideStrength = 40
+  cutTolerance = 18
   magicTolerance = 15
   magicContiguous = true
   clip: (Fragment & { cut: boolean; from: string }) | null = null
@@ -62,6 +64,8 @@ class Editor {
   get dirty() { return this.photos.some(isDirty) }
   get canUndo() { return !!this.photo?.past.length }
   get canRedo() { return !!this.photo?.future.length }
+  /** The tool works with an outline (region) that stays in place until it is reset */
+  get outlines() { return this.tool === 'region' || this.tool === 'cutout' || (this.tool === 'crop' && this.cropShape === 'free') }
   get busy() { return !!this.base }
   get selected(): Layer | null { return this.doc?.layers.find(l => l.id === this.sel) ?? null }
 
@@ -129,8 +133,11 @@ class Editor {
   private travel(from: Doc[], to: Doc[]) {
     if (this.base || !this.doc || !from.length) return
     const prev = this.doc
-    to.push(prev); this.doc = from.pop()!; this.lastKey = ''; this.crop = null; this.region = null
-    if (prev.w !== this.doc.w || prev.h !== this.doc.h) this.fitRequest++
+    to.push(prev); this.doc = from.pop()!; this.lastKey = ''
+    if (prev.w !== this.doc.w || prev.h !== this.doc.h) {
+      this.fitRequest++; this.region = null
+      this.crop = this.tool === 'crop' ? { x: 0, y: 0, w: this.doc.w, h: this.doc.h } : null
+    }
     this.bump()
   }
 
@@ -240,7 +247,16 @@ class Editor {
     const layers = this.regionLayers().filter(l => !cut || isBitmap(l))
     if (!layers.length) { this.say('В выделении ничего нет'); return false }
     const one = layers.length === 1 && isBitmap(layers[0]) ? layers[0] : null
-    const clip = { ...copyRegion(layers, this.region, one ? Math.max(1, one.src.width / one.w) : 1), cut, from: this.photo!.id }
+    this.putClip(copyRegion(layers, this.region, one ? Math.max(1, one.src.width / one.w) : 1), cut)
+    if (cut) this.eraseSelection()
+    this.sayCopied(cut)
+    return true
+  }
+  private sayCopied(cut = false) {
+    this.say(`${cut ? 'Вырезано' : 'Скопировано'}. ${isTouch() ? 'Нажмите «Вставить»' : 'Вставить: ⌘V'}, можно и в другое фото`)
+  }
+  private putClip(f: Fragment, cut: boolean) {
+    const clip = { ...f, cut, from: this.photo!.id }
     this.clip = clip; this.clipShared = false
     try {
       const png = new Promise<Blob>((ok, no) => clip.src.toBlob(b => (b ? ok(b) : no(new Error('toBlob')))))
@@ -248,9 +264,41 @@ class Editor {
       navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
         .then(() => { if (this.clip === clip) this.clipShared = true }, () => {})
     } catch { /* the system clipboard is unavailable; pasting inside the editor still works */ }
-    if (cut) this.eraseSelection()
-    this.say(`${cut ? 'Вырезано' : 'Скопировано'}. ${isTouch() ? 'Нажмите «Вставить»' : 'Вставить: ⌘V'}, можно и в другое фото`)
-    return true
+  }
+
+  // ----- cutting out objects -----
+  private found: { key: unknown[]; mask: ObjectMask | null } | null = null
+  /** The object inside the outline; recalculated only when something it depends on changes */
+  objectMask(): ObjectMask | null {
+    if (!this.doc || !this.region) return null
+    const key = [this.doc, this.region, this.cutTolerance, this.layerOnly, this.sel]
+    if (!this.found || key.some((v, i) => v !== this.found!.key[i])) {
+      const layers = this.regionLayers()
+      this.found = { key, mask: layers.length ? findObject(this.doc, layers, this.region, this.cutTolerance) : null }
+    }
+    return this.found.mask
+  }
+  cutout(to: 'layer' | 'photo' | 'clip') {
+    const d = this.doc, m = this.objectMask()
+    if (!d || !this.region || this.base) return
+    if (!m) return this.say('Предмет не нашёлся: уменьшите чувствительность или обведите его точнее')
+    const layers = this.regionLayers(), one = layers.length === 1 && isBitmap(layers[0]) ? layers[0] : null
+    const f = cutObject(layers, this.region, one ? Math.max(1, one.src.width / one.w) : 1, m)
+    if (to === 'clip') { this.putClip(f, false); this.sayCopied(); return }
+    const l: BitmapLayer = {
+      id: uid(), type: 'image', name: 'Предмет', src: f.src, x: f.x + f.w / 2, y: f.y + f.h / 2, w: f.w, h: f.h,
+      rot: 0, opacity: 1, visible: true, locked: false,
+    }
+    if (to === 'layer') {
+      this.region = null; this.tool = 'select'
+      this.add(l)
+      return this.say('Предмет теперь на отдельном слое, его можно двигать')
+    }
+    const w = f.src.width, h = f.src.height
+    const doc: Doc = { w, h, layers: [{ ...l, x: w / 2, y: h / 2, w, h, locked: true }] }
+    const photo: Photo = { id: uid(), name: `${this.photo!.name}, предмет`, doc, saved: null, sel: null, past: [], future: [] }
+    this.photos = [...this.photos, photo]; this.photo = photo
+    this.reset(); this.tool = 'select'; this.bump()
   }
   eraseSelection() {
     if (!this.doc || !this.region || this.base) return
@@ -308,15 +356,16 @@ class Editor {
 
   // ----- crop -----
   applyCrop() {
-    const d = this.doc, c = this.crop
-    if (!d || !c) return
+    const free = this.cropShape === 'free' ? this.region : null
+    const d = this.doc, c = this.cropShape === 'free' ? free && boundsOf(free) : this.crop
+    if (!d || !c || this.base) return
     const x = Math.max(0, Math.round(c.x)), y = Math.max(0, Math.round(c.y))
     const r = { x, y, w: Math.min(d.w, Math.round(c.x + c.w)) - x, h: Math.min(d.h, Math.round(c.y + c.h)) - y }
     if (r.w < 1 || r.h < 1) return
     const s = this.selected
-    this.crop = null; this.tool = 'select'
-    if (this.layerOnly && s && isBitmap(s)) this.apply(this.replace(s.id, () => cropLayer(s, r)))
-    else { this.fitRequest++; this.apply(cropDoc(d, r)) }
+    this.crop = null; this.region = null; this.tool = 'select'
+    if (this.layerOnly && s && isBitmap(s)) this.apply(this.replace(s.id, () => cropLayer(free ? eraseRegion(s, free, true) : s, r)))
+    else { this.fitRequest++; this.apply(cropDoc(free ? keepInside(d, free) : d, r)) }
   }
 
   // ----- files -----
@@ -367,12 +416,15 @@ if (import.meta.env.DEV) {
 export function useEditor() { useSyncExternalStore(ed.subscribe, () => ed.version); return ed }
 export function setTool(t: Tool) {
   if (ed.busy) return
+  const framed = t === 'crop' || t === 'region' || t === 'cutout'
+  // Choosing the same tool again must not lose the frame
+  if (framed && t === ed.tool) return ed.set({ panel: 'tool' })
   const s = ed.selected
   ed.set({
-    tool: t, region: null, layerOnly: (t === 'crop' || t === 'region') && !!s && s.type === 'image' && !s.locked,
+    tool: t, region: null, layerOnly: framed && !!s && s.type === 'image' && !s.locked,
     crop: t === 'crop' && ed.doc ? { x: 0, y: 0, w: ed.doc.w, h: ed.doc.h } : null,
     // These tools are finished with buttons in the panel, so it must be open
-    panel: t === 'crop' || t === 'region' ? 'tool' : ed.panel,
+    panel: framed ? 'tool' : ed.panel,
   })
 }
 if (import.meta.env.DEV) Object.assign(window, { __ed: ed, __mk: makeCanvas })

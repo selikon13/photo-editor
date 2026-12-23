@@ -13,9 +13,10 @@ A layer-based photo editor that runs entirely in the browser. Your photos are ne
 - **Drawing.** Brush, eraser, fill with adjustable tolerance, and an eyedropper that switches straight to the brush.
 - **Shapes and text.** Lines, arrows, rectangles, ellipses and text. All of them stay editable.
 - **Selection.** Select with a rectangle, an ellipse or a freehand lasso, then copy, cut or delete the area, or paste it into another photo.
+- **Cut out objects.** Outline an object roughly and the background around it is removed. Put the result on its own layer, open it as a new photo or copy it.
 - **Magic eraser.** Click a background to make it transparent.
 - **Blur and pixelate.** Hide faces, license plates or documents.
-- **Crop and resize.** Crop the whole picture or a single layer.
+- **Crop and resize.** Crop the whole picture or a single layer with a frame or a freehand outline.
 - **Autosave.** Open photos and their layers come back after a page reload.
 - **Phones and tablets.** On a small screen the tools move to the bottom. Draw with one finger, pan and zoom with two.
 - **Export.** Save any open photo as PNG, JPG or WebP.
@@ -58,6 +59,7 @@ On Windows and Linux, use Ctrl instead of ⌘.
 | Keys | Action |
 | --- | --- |
 | `V` `M` `B` `E` | Move, select area, brush, eraser |
+| `K` | Cut out an object |
 | `W` `G` `I` | Magic eraser, fill, eyedropper |
 | `L` `A` `R` `O` `T` `C` | Line, arrow, rectangle, ellipse, text, crop |
 | `1`–`9` | Switch between open photos |

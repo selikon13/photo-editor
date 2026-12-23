@@ -41,7 +41,7 @@ export function Stage() {
   useEditor()
   const ref = useRef<HTMLCanvasElement>(null)
   const st = useRef({ hover: null as Pt | null, gesture: null as Gesture | null, space: false, raf: 0,
-    owner: -1, press: null as Press | null, touches: new Map<number, Pt>(), pinching: false, pinch: null as Pinch, fitted: null as View | null })
+    owner: -1, press: null as Press | null, touches: new Map<number, Pt>(), pinching: false, pinch: null as Pinch, drawing: false, fitted: null as View | null })
   const toDoc = (sx: number, sy: number): Pt => ({ x: (sx - view.current.x) / view.current.z, y: (sy - view.current.y) / view.current.z })
   const posOf = (e: { clientX: number; clientY: number }): Pt => {
     const b = ref.current!.getBoundingClientRect()
@@ -84,7 +84,7 @@ export function Stage() {
       outline(s)
       if (!s.locked) for (const h of handlesOf(s)) knob(S(handlePos(s, h, z)), h.rot)
     }
-    if (ed.tool === 'crop' && ed.crop) {
+    if (ed.tool === 'crop' && ed.crop && !ed.outlines) {
       const r = ed.crop, a = S(r)
       ctx.beginPath(); ctx.rect(x, y, doc.w * z, doc.h * z); ctx.rect(a.x, a.y, r.w * z, r.h * z)
       ctx.fillStyle = 'rgba(15,16,18,.62)'; ctx.fill('evenodd')
@@ -92,12 +92,27 @@ export function Stage() {
       outline(l)
       for (const h of [...CORNERS, ...SIDES]) knob(S(handlePos(l, h, z)))
     }
-    if (ed.tool === 'region' && ed.region) {
-      ctx.beginPath()
-      ed.region.forEach((q, i) => { const p = S(q); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y) })
-      ctx.closePath()
+    if (ed.outlines && ed.region) {
+      const trace = () => { ed.region!.forEach((q, i) => { const p = S(q); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y) }); ctx.closePath() }
+      const dark = 'rgba(15,16,18,.62)'
+      if (ed.tool === 'crop') {
+        ctx.beginPath(); ctx.rect(x, y, doc.w * z, doc.h * z); trace()
+        ctx.fillStyle = dark; ctx.fill('evenodd')
+      }
+      // The search takes a moment, so it waits until the outline is let go
+      const m = ed.tool === 'cutout' && !st.current.gesture ? ed.objectMask() : null
+      if (m) {
+        // Whole screen pixels, or a seam shows between the two dark parts
+        const px = (v: number) => Math.round(v * dpr) / dpr, a = S(m), b = S({ x: m.x + m.w, y: m.y + m.h })
+        const X = px(a.x), Y = px(a.y), w = px(b.x) - X, h = px(b.y) - Y
+        ctx.beginPath(); ctx.rect(x, y, doc.w * z, doc.h * z); ctx.rect(X, Y, w, h)
+        ctx.fillStyle = dark; ctx.fill('evenodd')
+        ctx.drawImage(shade(m.src, dark), X, Y, w, h)
+      }
+      ctx.beginPath(); trace()
       ctx.lineWidth = 1.5; ctx.strokeStyle = '#1d1e20'; ctx.stroke()
       ctx.setLineDash([5, 5]); ctx.strokeStyle = '#fff'; ctx.stroke(); ctx.setLineDash([])
+      if (!st.current.drawing) { const l = rectLayer(boundsOf(ed.region)); for (const h of [...CORNERS, ...SIDES]) knob(S(handlePos(l, h, z))) }
     }
     const hv = st.current.hover
     if (hv && !st.current.space && (ed.tool === 'brush' || ed.tool === 'eraser')) {
@@ -199,9 +214,9 @@ export function Stage() {
     else if (p && ed.doc && ed.tool === 'select') {
       const s = ed.selected, h = s && !s.locked && s.visible ? near(s, handlesOf(s), p) : undefined
       cur = h ? boxCursor(s!, h) : hitLayer(ed.doc, p, (finger ? 14 : 6) / view.current.z) ? 'move' : 'default'
-    } else if (p && ed.tool === 'crop' && ed.crop) {
-      const l = rectLayer(ed.crop), h = near(l, [...CORNERS, ...SIDES], p)
-      cur = h ? boxCursor(l, h) : inBox(l, p) && !cropIsFull() ? 'move' : 'crosshair'
+    } else if (p && ((ed.outlines && ed.region) || (ed.tool === 'crop' && ed.crop && !ed.outlines))) {
+      const l = rectLayer(ed.outlines ? boundsOf(ed.region!) : ed.crop!), h = near(l, [...CORNERS, ...SIDES], p)
+      cur = h ? boxCursor(l, h) : !ed.outlines && cropIsFull() ? 'crosshair' : inBox(l, p) ? 'move' : 'grab'
     }
     c.style.cursor = cur
   }
@@ -317,7 +332,7 @@ export function Stage() {
     }
   }
   const cropIsFull = () => { const r = ed.crop!, d = ed.doc!; return r.w >= d.w && r.h >= d.h }
-  const cropGesture = (p: Pt): Gesture => {
+  const cropGesture = (p: Pt, e: PointerEvent): Gesture => {
     const d = ed.doc!, r = ed.crop!, l = rectLayer(r), h = near(l, [...CORNERS, ...SIDES], p)
     const cx = (v: number) => Math.min(d.w, Math.max(0, v)), cy = (v: number) => Math.min(d.h, Math.max(0, v))
     const span = (x1: number, y1: number, x2: number, y2: number) =>
@@ -329,23 +344,48 @@ export function Stage() {
         span(x1, y1, x2, y2)
       },
     }
-    if (inBox(l, p) && !cropIsFull()) return {
+    // Once set, the frame stays: outside it the view moves instead of a new frame being drawn
+    if (!cropIsFull() && !inBox(l, p)) return panGesture(e)
+    if (!cropIsFull()) return {
       move(q) {
         ed.set({ crop: { ...r, x: Math.min(d.w - r.w, Math.max(0, r.x + q.x - p.x)), y: Math.min(d.h - r.h, Math.max(0, r.y + q.y - p.y)) } })
       },
     }
-    return { move(q) { if (Math.hypot(q.x - p.x, q.y - p.y) * view.current.z > 4) span(cx(p.x), cy(p.y), cx(q.x), cy(q.y)) } }
+    return {
+      move(q) { if (Math.hypot(q.x - p.x, q.y - p.y) * view.current.z > 4) span(cx(p.x), cy(p.y), cx(q.x), cy(q.y)) },
+      // An accidental tiny frame is not worth keeping
+      up() { const c = ed.crop; if (c && Math.max(c.w, c.h) * view.current.z < 12) ed.set({ crop: r }) },
+    }
   }
 
-  const regionGesture = (p: Pt): Gesture => {
-    const d = ed.doc!
+  /** Moves or stretches the finished outline. It stays until it is reset with a button or Esc. */
+  const outlineGesture = (region: Pt[], p: Pt, e: PointerEvent): Gesture => {
+    const d = ed.doc!, b = boundsOf(region), l = rectLayer(b), h = near(l, [...CORNERS, ...SIDES], p)
+    const put = (x: number, y: number, w: number, hh: number) =>
+      ed.set({ region: region.map(q => ({ x: x + ((q.x - b.x) / b.w) * w, y: y + ((q.y - b.y) / b.h) * hh })) })
+    if (h) return {
+      move(q) {
+        const min = 8 / view.current.z, qx = Math.min(d.w, Math.max(0, q.x)), qy = Math.min(d.h, Math.max(0, q.y))
+        const w = h.hx ? Math.max(min, h.hx > 0 ? qx - b.x : b.x + b.w - qx) : b.w
+        const hh = h.hy ? Math.max(min, h.hy > 0 ? qy - b.y : b.y + b.h - qy) : b.h
+        put(h.hx < 0 ? b.x + b.w - w : b.x, h.hy < 0 ? b.y + b.h - hh : b.y, w, hh)
+      },
+    }
+    if (!inBox(l, p)) return panGesture(e)
+    return {
+      move(q) { put(Math.min(d.w - b.w, Math.max(0, b.x + q.x - p.x)), Math.min(d.h - b.h, Math.max(0, b.y + q.y - p.y)), b.w, b.h) },
+    }
+  }
+  const regionGesture = (p: Pt, e: PointerEvent): Gesture => {
+    if (ed.region) return outlineGesture(ed.region, p, e)
+    const d = ed.doc!, shape = ed.tool === 'region' ? ed.regionShape : 'lasso'
+    st.current.drawing = true
     const inside = (q: Pt): Pt => ({ x: Math.min(d.w, Math.max(0, q.x)), y: Math.min(d.h, Math.max(0, q.y)) })
     const pts = [inside(p)], a = pts[0]
-    ed.set({ region: null })
     return {
       move(q, e) {
         let b = inside(q)
-        if (ed.regionShape === 'lasso') {
+        if (shape === 'lasso') {
           const last = pts[pts.length - 1]
           if (Math.hypot(b.x - last.x, b.y - last.y) * view.current.z < 2) return
           pts.push(b); ed.set({ region: [...pts] }); return
@@ -356,7 +396,7 @@ export function Stage() {
           b = { x: a.x + sx * m, y: a.y + sy * m }
         }
         const [x1, y1, x2, y2] = [a.x, a.y, b.x, b.y].map(Math.round)
-        if (ed.regionShape === 'ellipse') {
+        if (shape === 'ellipse') {
           const N = 180, at = (v: number) => Math.round(v * 1000) / 1000
           ed.set({ region: Array.from({ length: N }, (_, i) => {
             const t = (i / N) * Math.PI * 2
@@ -367,8 +407,10 @@ export function Stage() {
         ed.set({ region: [{ x: x1, y: y1 }, { x: x2, y: y1 }, { x: x2, y: y2 }, { x: x1, y: y2 }] })
       },
       up() {
+        st.current.drawing = false
         const b = ed.region && boundsOf(ed.region)
-        if (!b || b.w < 1 || b.h < 1 || (b.w + b.h) * view.current.z < 6) ed.set({ region: null })
+        if (!b || b.w < 1 || b.h < 1 || (b.w + b.h) * view.current.z < 12) ed.set({ region: null })
+        else redraw()
       },
     }
   }
@@ -385,9 +427,9 @@ export function Stage() {
     } else if (t === 'brush' || t === 'eraser') g = strokeGesture(p, t === 'eraser')
     else if (t === 'fill') ed.fillAt(p)
     else if (t === 'magic') ed.magicErase(p)
-    else if (t === 'region') g = regionGesture(p)
+    else if (ed.outlines) g = regionGesture(p, e)
     else if (t === 'text') ed.addText(p)
-    else if (t === 'crop') g = cropGesture(p)
+    else if (t === 'crop') g = cropGesture(p, e)
     else if (t === 'select') {
       const s = ed.selected, h = s && !s.locked && s.visible ? near(s, handlesOf(s), p) : undefined
       if (s && h) g = handleGesture(s, h)
@@ -396,7 +438,7 @@ export function Stage() {
         ed.set({ sel: hit?.id ?? null })
         if (hit) g = moveGesture(hit, p)
       }
-    } else g = shapeGesture(p, t)
+    } else g = shapeGesture(p, t as ShapeKind)
     st.current.gesture = g
   }
   /** Position and spread of the fingers: the base that a pinch is measured from */
@@ -427,7 +469,7 @@ export function Stage() {
     if (!s.pinching) {
       // A palm or a stray finger must not ruin an edit that is well under way
       if (s.press?.started && s.press.far > 24) return
-      if (s.press?.started) { s.gesture = null; ed.cancel(); ed.set(s.press.saved) }
+      if (s.press?.started) { s.gesture = null; s.drawing = false; ed.cancel(); ed.set(s.press.saved) }
       s.press = null; s.hover = null; s.pinching = true
     }
     rebase()
@@ -468,6 +510,7 @@ export function Stage() {
     const g = st.current.gesture
     st.current.gesture = null
     g?.up?.()
+    if (g) redraw()
     cursor(st.current.hover)
   }
   const end = (e: React.PointerEvent) => {
@@ -501,6 +544,20 @@ export function Stage() {
       }}
     />
   )
+}
+
+let shaded: { mask: HTMLCanvasElement; c: HTMLCanvasElement } | null = null
+/** Darkens everything the mask leaves out */
+function shade(mask: HTMLCanvasElement, color: string) {
+  if (shaded?.mask === mask) return shaded.c
+  const c = document.createElement('canvas')
+  c.width = mask.width; c.height = mask.height
+  const x = ctxOf(c)
+  x.fillStyle = color; x.fillRect(0, 0, c.width, c.height)
+  x.globalCompositeOperation = 'destination-out'
+  x.drawImage(mask, 0, 0)
+  shaded = { mask, c }
+  return c
 }
 
 let pattern: CanvasPattern | null = null

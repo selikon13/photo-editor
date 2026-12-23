@@ -31,7 +31,7 @@ export function App() {
         if (e.code === 'KeyZ') { e.preventDefault(); e.shiftKey ? ed.redo() : ed.undo() }
         else if (e.code === 'KeyY') { e.preventDefault(); ed.redo() }
         else if (e.code === 'KeyD' && ed.sel) { e.preventDefault(); ed.duplicate(ed.sel) }
-        else if ((e.code === 'KeyC' || e.code === 'KeyX') && ed.region) { e.preventDefault(); ed.copy(e.code === 'KeyX') }
+        else if ((e.code === 'KeyC' || e.code === 'KeyX') && ed.region) { e.preventDefault(); ed.tool === 'cutout' && e.code === 'KeyC' ? ed.cutout('clip') : ed.copy(e.code === 'KeyX') }
         else if (e.code === 'KeyA') {
           e.preventDefault()
           const { w, h } = ed.doc
@@ -46,6 +46,7 @@ export function App() {
       const s = ed.selected
       if (e.key === 'Escape') { if (ed.tool === 'crop') setTool('select'); else if (ed.region) ed.set({ region: null }); else ed.set({ sel: null }); return }
       if (e.key === 'Enter' && ed.tool === 'crop' && !(e.target as HTMLElement).matches('button')) { ed.applyCrop(); return }
+      if (e.key === 'Enter' && ed.tool === 'cutout' && ed.region && !(e.target as HTMLElement).matches('button')) { ed.cutout('layer'); return }
       if ((e.key === 'Delete' || e.key === 'Backspace') && ed.tool === 'region') { ed.eraseSelection(); return }
       if ((e.key === 'Delete' || e.key === 'Backspace') && s) { s.locked ? ed.say('Слой закреплён. Сначала открепите его') : ed.remove(s.id); return }
       if (e.code === 'BracketLeft' || e.code === 'BracketRight') {

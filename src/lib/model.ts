@@ -259,9 +259,11 @@ export function copyRegion(layers: Layer[], region: Pt[], k = 1): Fragment {
   const b = boundsOf(region), x = Math.floor(b.x), y = Math.floor(b.y)
   const w = Math.max(1, Math.ceil(b.x + b.w) - x), h = Math.max(1, Math.ceil(b.y + b.h) - y)
   const src = makeCanvas(w * k, h * k), ctx = ctxOf(src)
+  ctx.save()
   ctx.scale(src.width / w, src.height / h); ctx.translate(-x, -y)
   tracePath(ctx, region); ctx.clip()
   drawLayers(ctx, layers)
+  ctx.restore()
   return { src, x, y, w, h }
 }
 
@@ -332,13 +334,114 @@ export function hideRegion(layers: Layer[], region: Pt[], effect: Effect, streng
   ctx.drawImage(f.src, f.x, f.y)
   return { ...f, src }
 }
-export function eraseRegion(l: BitmapLayer, region: Pt[]): BitmapLayer {
+/** Erases the selected area of a layer, or with keep, everything outside it */
+export function eraseRegion(l: BitmapLayer, region: Pt[], keep = false): BitmapLayer {
   const src = cloneCanvas(l.src), ctx = ctxOf(src)
   ctx.scale(src.width / l.w, src.height / l.h)
   ctx.translate(l.w / 2, l.h / 2); ctx.rotate(-l.rot); ctx.translate(-l.x, -l.y)
-  ctx.globalCompositeOperation = 'destination-out'
+  ctx.globalCompositeOperation = keep ? 'destination-in' : 'destination-out'
   tracePath(ctx, region); ctx.fill()
   return { ...l, src }
+}
+
+// ---------- cutting out objects ----------
+/** Which part of the outlined area is the object. The mask covers the fragment that copyRegion returns. */
+export type ObjectMask = Rect & { src: HTMLCanvasElement; box: Rect }
+const MASK_SIDE = 700, BACKDROPS = 12
+
+/** Main colors of the pixels in a list (k-means) */
+function palette(d: Uint8ClampedArray, list: number[]): number[][] {
+  const step = Math.max(1, Math.floor(list.length / 3000)), px: number[] = []
+  for (let i = 0; i < list.length; i += step) px.push(list[i] * 4)
+  const n = Math.min(BACKDROPS, px.length)
+  let mid = Array.from({ length: n }, (_, i) => { const k = px[Math.floor((i * px.length) / n)]; return [d[k], d[k + 1], d[k + 2]] })
+  for (let round = 0; round < 6; round++) {
+    const sum = mid.map(() => [0, 0, 0, 0])
+    for (const k of px) {
+      let best = 0, min = Infinity
+      mid.forEach((c, i) => { const e = (d[k] - c[0]) ** 2 + (d[k + 1] - c[1]) ** 2 + (d[k + 2] - c[2]) ** 2; if (e < min) { min = e; best = i } })
+      const s = sum[best]
+      s[0] += d[k]; s[1] += d[k + 1]; s[2] += d[k + 2]; s[3]++
+    }
+    mid = mid.map((c, i) => (sum[i][3] ? [0, 1, 2].map(j => sum[i][j] / sum[i][3]) : c))
+  }
+  return mid
+}
+/**
+ * Finds the object inside a rough outline: the colors along the outline are the background,
+ * and everything similar that is connected to the outline is removed. Returns null if nothing is left.
+ */
+export function findObject(doc: Doc, layers: Layer[], region: Pt[], tolerancePct: number): ObjectMask | null {
+  const b = boundsOf(region), f = copyRegion(layers, region, Math.min(1, MASK_SIDE / Math.max(b.w, b.h, 1)))
+  const w = f.src.width, h = f.src.height, img = ctxOf(f.src).getImageData(0, 0, w, h), d = img.data
+  const inside = (i: number) => d[i * 4 + 3] >= 128
+  const around = (i: number, visit: (j: number) => void) => {
+    const x = i % w
+    if (x > 0) visit(i - 1)
+    if (x < w - 1) visit(i + 1)
+    if (i >= w) visit(i - w)
+    if (i < w * (h - 1)) visit(i + w)
+  }
+  // Where the outline runs along the edge of the photo, the object may simply continue beyond it
+  const cut = (i: number) => (i % w === 0 && f.x > 0) || (i % w === w - 1 && f.x + f.w < doc.w) || (i < w && f.y > 0) || (i >= w * (h - 1) && f.y + f.h < doc.h)
+  const keep = new Uint8Array(w * h), edge: number[] = [], sides: number[] = []
+  for (let i = 0; i < keep.length; i++) if (inside(i)) {
+    keep[i] = 1
+    let near = 0, open = 0
+    around(i, j => { near++; if (!inside(j)) open++ })
+    if (open || cut(i)) edge.push(i)
+    else if (near < 4) sides.push(i)
+  }
+  if (!edge.length) edge.push(...sides) // the whole photo is outlined
+  if (!edge.length) return null
+  const tol = (tolerancePct * 2) ** 2
+  if (tol) {
+    const back = palette(d, edge)
+    const similar = (i: number) => { const k = i * 4; return back.some(c => (d[k] - c[0]) ** 2 + (d[k + 1] - c[1]) ** 2 + (d[k + 2] - c[2]) ** 2 <= tol) }
+    const stack: number[] = []
+    const remove = (i: number) => { if (keep[i] && similar(i)) { keep[i] = 0; stack.push(i) } }
+    edge.forEach(remove)
+    while (stack.length) around(stack.pop()!, remove)
+  }
+  // Drop the specks: keep only pieces comparable to the largest one
+  const piece = new Int32Array(w * h), sizes = [0]
+  for (let s = 0; s < keep.length; s++) if (keep[s] && !piece[s]) {
+    const id = sizes.length, stack = [s]
+    piece[s] = id; sizes.push(0)
+    while (stack.length) { const i = stack.pop()!; sizes[id]++; around(i, j => { if (keep[j] && !piece[j]) { piece[j] = id; stack.push(j) } }) }
+  }
+  const largest = sizes.reduce((a, v) => Math.max(a, v), 0)
+  if (largest < Math.max(4, w * h * 0.002)) return null
+  for (let i = 0; i < keep.length; i++) if (keep[i] && sizes[piece[i]] < largest * 0.03) keep[i] = 0
+  // Soften the edge inward, so that no background fringe is left
+  const out = new ImageData(w, h)
+  let x1 = w, y1 = h, x2 = 0, y2 = 0
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) if (keep[i]) {
+    let n = 0
+    for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) {
+      const X = x + u, Y = y + v
+      // The fragment border is where the outline ends, not where the background starts
+      n += X < 0 || Y < 0 || X >= w || Y >= h ? 1 : keep[Y * w + X]
+    }
+    out.data[i * 4 + 3] = Math.max(0, Math.min(1, (n / 9 - 0.4) * 2.5)) * 255
+    x1 = Math.min(x1, x); y1 = Math.min(y1, y); x2 = Math.max(x2, x + 1); y2 = Math.max(y2, y + 1)
+  }
+  const src = makeCanvas(w, h)
+  ctxOf(src).putImageData(out, 0, 0)
+  const kx = f.w / w, ky = f.h / h
+  return { x: f.x, y: f.y, w: f.w, h: f.h, src, box: { x: f.x + x1 * kx, y: f.y + y1 * ky, w: (x2 - x1) * kx, h: (y2 - y1) * ky } }
+}
+/** The object itself, in the original resolution and trimmed to its edges */
+export function cutObject(layers: Layer[], region: Pt[], k: number, m: ObjectMask): Fragment {
+  const f = copyRegion(layers, region, k), ctx = ctxOf(f.src)
+  ctx.globalCompositeOperation = 'destination-in'
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(m.src, 0, 0, f.src.width, f.src.height)
+  const kx = f.src.width / f.w, ky = f.src.height / f.h
+  const x = Math.floor((m.box.x - f.x) * kx), y = Math.floor((m.box.y - f.y) * ky)
+  const src = makeCanvas(Math.min(f.src.width - x, Math.ceil(m.box.w * kx) + 1), Math.min(f.src.height - y, Math.ceil(m.box.h * ky) + 1))
+  ctxOf(src).drawImage(f.src, -x, -y)
+  return { src, x: f.x + x / kx, y: f.y + y / ky, w: src.width / kx, h: src.height / ky }
 }
 
 // ---------- resize ----------
@@ -358,6 +461,27 @@ export function resizeDoc(doc: Doc, w: number): Doc {
 // ---------- crop ----------
 export function cropDoc(doc: Doc, r: Rect): Doc {
   return { w: r.w, h: r.h, layers: doc.layers.map(l => ({ ...l, x: l.x - r.x, y: l.y - r.y })) }
+}
+export function inPolygon(pts: Pt[], p: Pt) {
+  let on = false
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i], b = pts[j]
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) on = !on
+  }
+  return on
+}
+/** Removes everything outside the outline. Text and shapes stay editable unless the outline cuts through them. */
+export function keepInside(doc: Doc, region: Pt[]): Doc {
+  return {
+    ...doc, layers: doc.layers.map((l): Layer => {
+      if (isBitmap(l)) return eraseRegion(l, region, true)
+      const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => fromLocal(l, { x: (x * l.w) / 2, y: (y * l.h) / 2 }))
+      if (corners.every(p => inPolygon(region, p)) && !region.some(p => inBox(l, p))) return l
+      const f = copyRegion([{ ...l, opacity: 1, visible: true }], region)
+      const { id, name, opacity, visible, locked } = l
+      return { id, name, opacity, visible, locked, type: 'image', src: f.src, x: f.x + f.w / 2, y: f.y + f.h / 2, w: f.w, h: f.h, rot: 0 }
+    }),
+  }
 }
 /** Crops a single bitmap layer, keeping its original resolution */
 export function cropLayer(l: BitmapLayer, r: Rect): BitmapLayer {
